@@ -383,8 +383,6 @@ func sendSignUpEmailOtp(w http.ResponseWriter, r *http.Request) {
 
 	count, err := usersCollection.CountDocuments(ctx, bson.D{
 		{"email", emailValidationRequest.Email},
-		{"firstName", emailValidationRequest.Firstname},
-		{"lastName", emailValidationRequest.Lastname},
 		{"status", bson.M{"$ne": "DRAFT"}},
 	})
 

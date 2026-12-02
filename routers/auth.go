@@ -176,7 +176,7 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken); err != nil {
+	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken, helpers.TokenTypeRefresh); err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		render.JSON(w, r, models.BaseResponse{
 			Code: 1, Message: "Invalid or expired refresh-token",

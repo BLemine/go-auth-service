@@ -28,7 +28,7 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-		claims, err := ValidateJWT(tokenStr)
+		claims, err := ValidateJWT(tokenStr, TokenTypeAccess)
 		if err != nil {
 			w.WriteHeader(http.StatusUnauthorized)
 			utils.WriteResponse(w, "Invalid or expired token")

@@ -19,6 +19,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
+const (
+	TokenTypeAccess  = "access"
+	TokenTypeRefresh = "refresh"
+)
+
 type AuthError struct {
 	Code    int
 	Message string
@@ -255,6 +260,7 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 		jwt.MapClaims{
 			"iss":      baseUrl,
 			"sub":      user.Id.Hex(),
+			"type":     TokenTypeAccess,
 			"username": user.Username,
 			"userId":   user.Id,
 			"roles":    user.Roles,
@@ -266,6 +272,7 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 		jwt.MapClaims{
 			"iss":   baseUrl,
 			"sub":   user.Id.Hex(),
+			"type":  TokenTypeRefresh,
 			"email": user.Email,
 			"exp":   time.Now().Add(time.Duration(jwtConfig.RefreshTokenExpirationInHours) * time.Hour).Unix(), // Token expires in 24 hours
 		})
@@ -280,7 +287,7 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 	return tokenStr, refreshTokenStr, jwtConfig.TokenExpirationInMinutes, jwtConfig.RefreshTokenExpirationInHours, nil
 }
 
-func ValidateJWT(tokenStr string) (jwt.MapClaims, error) {
+func ValidateJWT(tokenStr string, expectedType string) (jwt.MapClaims, error) {
 	jwtConfig, jwtConfigErr := config.GetJWTConfig()
 	if jwtConfigErr != nil {
 		return nil, jwtConfigErr
@@ -308,6 +315,14 @@ func ValidateJWT(tokenStr string) (jwt.MapClaims, error) {
 	}
 	if time.Now().Unix() > int64(expVal) {
 		return nil, errors.New("token expired")
+	}
+
+	tokenType, ok := claims["type"].(string)
+	if !ok || tokenType == "" {
+		return nil, errors.New("missing token type")
+	}
+	if expectedType != "" && tokenType != expectedType {
+		return nil, errors.New("invalid token type")
 	}
 
 	return claims, nil

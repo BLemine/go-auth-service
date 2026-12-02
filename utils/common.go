@@ -48,7 +48,7 @@ func ToObjectIDs(ids []string) ([]bson.ObjectID, error) {
 }
 
 func DecodeJSONRequest[T any](r *http.Request, dst *T) error {
-	if err := json.NewDecoder(r.Body).Decode(&dst); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		return err
 	}
 	return nil

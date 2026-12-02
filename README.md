@@ -3,7 +3,7 @@
 ## Environment
 - `DATABASE_URI`
 - `DATABASE_NAME`
-- `TOKEN_SECRET_KEY`
+- `JWT_PRIVATE_KEY_PATH` (or `JWT_PRIVATE_KEY` with the PEM content): RSA key, at least 2048 bits, used to sign tokens with RS256
 - `TOKEN_EXPIRATION_IN_MINUTES`
 - `REFRESH_TOKEN_EXPIRATION_IN_HOURS`
 - `BASE_URL`
@@ -12,6 +12,15 @@
 - `BREVO_API_KEY`
 - `SUPPORT_EMAIL`
 - `MAILER_SOURCE_NAME`
+
+## Signing key
+Tokens are signed with RS256. Generate a key once per environment and keep it out of git:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt-private.pem
+```
+
+Other services should verify tokens against `/.well-known/jwks.json` (match on `kid`, accept only `RS256`) and never need the private key.
 
 ## Endpoints
 - `POST /auth/signIn`
@@ -24,6 +33,7 @@
 - `POST /auth/reset-password/otp`
 - `POST /auth/reset-password`
 - `GET /auth/me` (protected)
+- `GET /.well-known/jwks.json`: public signing key, for other services to verify tokens
 - Swagger UI: `http://localhost:8080/swagger/index.html`
 
 ## Examples

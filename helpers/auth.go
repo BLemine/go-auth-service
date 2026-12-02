@@ -2,7 +2,6 @@ package helpers
 
 import (
 	"errors"
-	"fmt"
 	"go-auth-service/config"
 	"go-auth-service/models"
 	"go-auth-service/utils"
@@ -206,11 +205,11 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 		return "", "", 0, 0, jwtConfigErr
 	}
 
-	var tokenStr string
-	var refreshTokenStr string
-
-	key := []byte(jwtConfig.TokenSecretKey)
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256,
+	signer, signerErr := loadSigningKey()
+	if signerErr != nil {
+		return "", "", 0, 0, signerErr
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256,
 		jwt.MapClaims{
 			"iss":      baseUrl,
 			"sub":      user.Id.Hex(),
@@ -222,7 +221,7 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 			"exp":      time.Now().Add(time.Duration(jwtConfig.TokenExpirationInMinutes) * time.Minute).Unix(), // Token expires in 24 hours
 		})
 
-	refreshToken := jwt.NewWithClaims(jwt.SigningMethodHS256,
+	refreshToken := jwt.NewWithClaims(jwt.SigningMethodRS256,
 		jwt.MapClaims{
 			"iss":   baseUrl,
 			"sub":   user.Id.Hex(),
@@ -231,8 +230,11 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 			"exp":   time.Now().Add(time.Duration(jwtConfig.RefreshTokenExpirationInHours) * time.Hour).Unix(), // Token expires in 24 hours
 		})
 
-	tokenStr, tokenSigningErr := token.SignedString(key)
-	refreshTokenStr, refreshTokenSigningErr := refreshToken.SignedString(key)
+	token.Header["kid"] = signer.kid
+	refreshToken.Header["kid"] = signer.kid
+
+	tokenStr, tokenSigningErr := token.SignedString(signer.private)
+	refreshTokenStr, refreshTokenSigningErr := refreshToken.SignedString(signer.private)
 
 	if tokenSigningErr != nil || refreshTokenSigningErr != nil {
 		return "", "", 0, 0, AuthError{Code: 001, Message: "Oops couldn't sign the token"}
@@ -242,18 +244,17 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 }
 
 func ValidateJWT(tokenStr string, expectedType string) (jwt.MapClaims, error) {
-	jwtConfig, jwtConfigErr := config.GetJWTConfig()
-	if jwtConfigErr != nil {
-		return nil, jwtConfigErr
+	signer, signerErr := loadSigningKey()
+	if signerErr != nil {
+		return nil, signerErr
 	}
 
-	key := []byte(jwtConfig.TokenSecretKey)
 	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, fmt.Errorf("unexpected signing method")
+		if kid, _ := t.Header["kid"].(string); kid != signer.kid {
+			return nil, errors.New("unknown signing key")
 		}
-		return key, nil
-	})
+		return &signer.private.PublicKey, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}))
 	if err != nil || token == nil || !token.Valid {
 		return nil, errors.New("invalid token")
 	}

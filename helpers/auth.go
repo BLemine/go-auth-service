@@ -123,52 +123,6 @@ func SendAccountCreationMail(user models.User) error {
 	return nil
 }
 
-// OtpChecker returns (hasExceededAttemptCount, error)
-func OtpChecker(existingOtp models.OTP) (bool, int, error) {
-	otpCollection := utils.GetDatabaseCollection("otp")
-	otpCtx, otpCancel := utils.GetDatabaseContext()
-	defer otpCancel()
-
-	if existingOtp.AttemptCount < 3 {
-		// do nothing in the step of sending-email-verification-code
-		// increment existingOtp.AttemptCount in the otp-confirmation step
-		existingOtp.AttemptCount += 1
-		// Persist the changes to database
-		_, updateErr := otpCollection.UpdateOne(otpCtx, bson.D{
-			{"_id", existingOtp.Id},
-		}, bson.D{
-			{"$set", bson.D{
-				{"attemptCount", existingOtp.AttemptCount},
-			}},
-		})
-
-		return false, 0, updateErr
-
-	} else {
-		// check diff creationDate with currentDate
-		diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-		if diff > 3 {
-			existingOtp.AttemptCount = 0
-			existingOtp.CreationDate = utils.GetCurrentDateToTime()
-
-			// Persist the changes to database
-			_, updateErr := otpCollection.UpdateOne(otpCtx, bson.D{
-				{"_id", existingOtp.Id},
-			}, bson.D{
-				{"$set", bson.D{
-					{"attemptCount", existingOtp.AttemptCount},
-					{"creationDate", existingOtp.CreationDate},
-				}},
-			})
-
-			return false, 0, updateErr
-
-		} else {
-			return true, diff, nil
-		}
-	}
-}
-
 func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string, operationType string) {
 	// Email OTP handling
 	otpCollection := utils.GetDatabaseCollection("otp")
@@ -197,11 +151,11 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 	}
 
 	if existingOtp.Id != bson.NilObjectID {
-		diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-		if existingOtp.AttemptCount >= 3 && diff <= 3 {
-			w.WriteHeader(http.StatusBadRequest)
-			message := "You've already exceeded the limit of attempts. Please try again after " + strconv.Itoa(3-diff) + " minutes"
-			render.JSON(w, r, message)
+		sinceLastCode := time.Since(existingOtp.CreationDate.Time())
+		if sinceLastCode < OtpResendCooldown {
+			w.WriteHeader(http.StatusTooManyRequests)
+			wait := int((OtpResendCooldown - sinceLastCode).Seconds()) + 1
+			render.JSON(w, r, "Please wait "+strconv.Itoa(wait)+" seconds before requesting a new code")
 			return
 		}
 

@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -488,43 +487,10 @@ func confirmSignUpOtp(w http.ResponseWriter, r *http.Request) {
 	otpCtx, otpCancel := utils.GetDatabaseContext()
 	defer otpCancel()
 
-	var existingOtp models.OTP
-	otpSelectionErr := otpCollection.FindOne(otpCtx, bson.D{
-		{"operationType", "SIGN_UP"},
-		{"code", emailOtpConfirmationRequest.Code},
-		{"userEmail", emailOtpConfirmationRequest.Email},
-	}).Decode(&existingOtp)
-
-	if errors.Is(otpSelectionErr, mongo.ErrNoDocuments) {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "Invalid OTP")
-		return
-	}
-	if otpSelectionErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		log.Println("Oops an error occurred during finding otp ::: ", otpSelectionErr)
-		return
-	}
-
-	// check attempts
-	hasExceededAttemptCount, blockedTime, updatingOtpErr := helpers.OtpChecker(existingOtp)
-	if updatingOtpErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		log.Println("Oops couldn't update the otp::: ", updatingOtpErr)
-		return
-	} else if hasExceededAttemptCount {
-		w.WriteHeader(http.StatusBadRequest)
-		message := "You've exceeded the limit of attempts. Please try again after " + strconv.Itoa(blockedTime) + " minutes"
-		utils.WriteResponse(w, message)
-		return
-	}
-
-	diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-	if diff > 5 {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP has expired")
+	existingOtp, otpErr := helpers.VerifyOtp(emailOtpConfirmationRequest.Email, "SIGN_UP", emailOtpConfirmationRequest.Code)
+	if otpErr != nil {
+		w.WriteHeader(otpErr.Code)
+		utils.WriteResponse(w, otpErr.Message)
 		return
 	}
 
@@ -770,40 +736,10 @@ func confirmPasswordResetOtp(w http.ResponseWriter, r *http.Request) {
 	otpCtx, otpCancel := utils.GetDatabaseContext()
 	defer otpCancel()
 
-	var existingOtp models.OTP
-	otpSelectionErr := otpCollection.FindOne(otpCtx, bson.D{
-		{"operationType", "FORGOT_PASSWORD"},
-		{"code", resetOtpRequest.Code},
-		{"userEmail", resetOtpRequest.Email},
-	}).Decode(&existingOtp)
-
-	if errors.Is(otpSelectionErr, mongo.ErrNoDocuments) {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "Invalid OTP")
-		return
-	}
-	if otpSelectionErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		return
-	}
-
-	hasExceededAttemptCount, blockedTime, updatingOtpErr := helpers.OtpChecker(existingOtp)
-	if updatingOtpErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		return
-	} else if hasExceededAttemptCount {
-		w.WriteHeader(http.StatusBadRequest)
-		message := "You've exceeded the limit of attempts. Please try again after " + strconv.Itoa(blockedTime) + " minutes"
-		utils.WriteResponse(w, message)
-		return
-	}
-
-	diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-	if diff > 5 {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP has expired")
+	existingOtp, otpErr := helpers.VerifyOtp(resetOtpRequest.Email, "FORGOT_PASSWORD", resetOtpRequest.Code)
+	if otpErr != nil {
+		w.WriteHeader(otpErr.Code)
+		utils.WriteResponse(w, otpErr.Message)
 		return
 	}
 

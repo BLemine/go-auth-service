@@ -351,15 +351,21 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 		return sessionErr
 	}
 
-	// clean up old sessions
-	cutoff := bson.NewDateTimeFromTime(time.Now().Add(-1 * time.Hour))
+	// clean up sessions whose refresh token can no longer be used
+	jwtConfig, jwtConfigErr := config.GetJWTConfig()
+	if jwtConfigErr != nil {
+		log.Println("Oops couldn't load the jwt config for session cleanup::: ", jwtConfigErr)
+		return nil
+	}
+	refreshLifetime := time.Duration(jwtConfig.RefreshTokenExpirationInHours) * time.Hour
+	cutoff := bson.NewDateTimeFromTime(time.Now().Add(-refreshLifetime))
 
 	_, oldSessionsDeletionErr := authSessionCollection.UpdateMany(
 		authSessionCtx,
 		bson.D{}, // all auth-session docs
 		bson.D{{"$pull", bson.D{
 			{"connections", bson.D{
-				{"creationDate", cutoff}},
+				{"creationDate", bson.D{{"$lt", cutoff}}}},
 			}},
 		}},
 	)

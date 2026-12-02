@@ -71,11 +71,12 @@ curl -X POST http://localhost:8080/auth/signUp/otp \
   -H "Content-Type: application/json" \
   -d '{"email":"ada@example.com","code":"123456"}'
 ```
+Returns `{"message": "...", "verificationToken": "<token>"}`. The token is single-use and expires after 10 minutes. A code allows 5 attempts, after which a new one must be requested (at most one per minute).
 
 ```bash
 curl -X POST http://localhost:8080/auth/signUp/personal-details \
   -H "Content-Type: application/json" \
-  -d '{"email":"ada@example.com","password":"secret","passwordConfirmation":"secret"}'
+  -d '{"email":"ada@example.com","verificationToken":"<token>","password":"secret","passwordConfirmation":"secret"}'
 ```
 
 ### Reset password flow
@@ -90,11 +91,12 @@ curl -X POST http://localhost:8080/auth/reset-password/otp \
   -H "Content-Type: application/json" \
   -d '{"email":"ada@example.com","code":"123456"}'
 ```
+Returns `{"message": "...", "verificationToken": "<token>"}`. The token is single-use and expires after 10 minutes. A code allows 5 attempts, after which a new one must be requested (at most one per minute).
 
 ```bash
 curl -X POST http://localhost:8080/auth/reset-password \
   -H "Content-Type: application/json" \
-  -d '{"email":"ada@example.com","password":"newsecret","passwordConfirmation":"newsecret"}'
+  -d '{"email":"ada@example.com","verificationToken":"<token>","password":"newsecret","passwordConfirmation":"newsecret"}'
 ```
 
 ### Protected route

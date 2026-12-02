@@ -839,17 +839,18 @@ func getMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func AuthRouter(r chi.Router) {
-	r.Post("/signIn", getToken)
-	r.Post("/refreshToken", refreshToken)
+	perIP := helpers.LimitByIP
+	r.With(perIP(10, time.Minute), helpers.LimitByBodyField("username", 5, time.Minute)).Post("/signIn", getToken)
+	r.With(perIP(30, time.Minute)).Post("/refreshToken", refreshToken)
 	r.Post("/logout", logout)
 	// email validation -> otp confirmation -> firstname, lastname, password, password confirmation -> success screen
 	// then the user can do an upgrade inside the app
-	r.Post("/signUp/email", sendSignUpEmailOtp)
-	r.Post("/signUp/otp", confirmSignUpOtp)
-	r.Post("/signUp/personal-details", addSignUpPersonalDetails)
-	r.Post("/reset-password/email", sendPasswordResetOtp)
-	r.Post("/reset-password/otp", confirmPasswordResetOtp)
-	r.Post("/reset-password", resetPassword)
+	r.With(perIP(5, 10*time.Minute)).Post("/signUp/email", sendSignUpEmailOtp)
+	r.With(perIP(10, time.Minute)).Post("/signUp/otp", confirmSignUpOtp)
+	r.With(perIP(10, time.Minute)).Post("/signUp/personal-details", addSignUpPersonalDetails)
+	r.With(perIP(5, 10*time.Minute)).Post("/reset-password/email", sendPasswordResetOtp)
+	r.With(perIP(10, time.Minute)).Post("/reset-password/otp", confirmPasswordResetOtp)
+	r.With(perIP(10, time.Minute)).Post("/reset-password", resetPassword)
 
 	r.With(helpers.AuthMiddleware).Get("/me", getMe)
 }

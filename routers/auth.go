@@ -208,7 +208,6 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 	var user models.User
 	userSelectionErr := usersCollection.FindOne(userCtx, bson.D{
 		{"email", retrievedSession.UserEmail},
-		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}).Decode(&user)
 
 	if userSelectionErr != nil {
@@ -217,6 +216,14 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 			Code: 1, Message: "Couldn't find the user attached to this refresh-token",
 		})
 		log.Println("Oops couldn't find the user attached to this refresh-token ::: ", userSelectionErr)
+		return
+	}
+
+	if user.Status != "CONFIRMED" {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code: 1, Message: "Account is not active",
+		})
 		return
 	}
 

@@ -98,6 +98,19 @@ func getToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Upgrade legacy unsalted SHA-256 hashes to bcrypt now that we have the plaintext.
+	if utils.IsLegacySHA256Hash(user.Password) {
+		if upgraded, hashErr := utils.HashPassword(loginReq.Password); hashErr == nil {
+			_, upgradeErr := usersCollection.UpdateOne(ctx,
+				bson.D{{"_id", user.Id}, {"password", user.Password}},
+				bson.D{{"$set", bson.D{{"password", upgraded}}}},
+			)
+			if upgradeErr != nil {
+				log.Println("Oops couldn't upgrade the legacy password hash::: ", upgradeErr)
+			}
+		}
+	}
+
 	// --------
 
 	// Building the jwt token, refresh-token

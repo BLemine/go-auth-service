@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func WriteResponse(w http.ResponseWriter, message string) {
@@ -24,11 +25,41 @@ func StartApp(address string, router *chi.Mux) error {
 	return http.ListenAndServe(address, router)
 }
 
-func GetHashedData(data string) string {
-	hash := sha256.New()
-	hash.Write([]byte(data))
-	hashed := hash.Sum(nil)
-	return hex.EncodeToString(hashed)
+func HashPassword(password string) (string, error) {
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hashed), nil
+}
+
+func IsLegacySHA256Hash(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func CheckPasswordHash(password string, storedHash string) bool {
+	if storedHash == "" {
+		return false
+	}
+
+	if IsLegacySHA256Hash(storedHash) {
+		return GetSHA256Hash(password) == storedHash
+	}
+
+	return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(password)) == nil
+}
+
+func GetSHA256Hash(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(sum[:])
 }
 
 func GetElementObjectId(elementId string) (bson.ObjectID, error) {

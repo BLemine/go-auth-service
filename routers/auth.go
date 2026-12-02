@@ -61,8 +61,6 @@ func getToken(w http.ResponseWriter, r *http.Request) {
 	var user models.User
 	err := usersCollection.FindOne(ctx, bson.D{
 		{"username", loginReq.Username},
-		{"password", utils.GetHashedData(loginReq.Password)},
-		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}).Decode(&user)
 
 	if err != nil {
@@ -78,6 +76,24 @@ func getToken(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't find the user::: ", err)
+		return
+	}
+
+	if user.Status != "CONFIRMED" {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code:    001,
+			Message: "Account is not active",
+		})
+		return
+	}
+
+	if !utils.CheckPasswordHash(loginReq.Password, user.Password) {
+		w.WriteHeader(http.StatusBadRequest)
+		render.JSON(w, r, models.BaseResponse{
+			Code:    001,
+			Message: "Invalid credentials",
+		})
 		return
 	}
 
@@ -628,12 +644,20 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hashedPassword, hashErr := utils.HashPassword(signUpPersonalDetailsRequest.Password)
+	if hashErr != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		utils.WriteResponse(w, "Internal server error")
+		log.Println("Oops couldn't hash the password::: ", hashErr)
+		return
+	}
+
 	_, userUpdateErr := usersCollection.UpdateOne(ctx, bson.D{
 		{"_id", user.Id},
 	}, bson.D{
 		{"$set", bson.D{
 			{"status", "CONFIRMED"},
-			{"password", utils.GetHashedData(signUpPersonalDetailsRequest.Password)},
+			{"password", hashedPassword},
 		}},
 	})
 
@@ -853,6 +877,14 @@ func resetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hashedPassword, hashErr := utils.HashPassword(resetPasswordRequest.Password)
+	if hashErr != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		utils.WriteResponse(w, "Internal server error")
+		log.Println("Oops couldn't hash the password::: ", hashErr)
+		return
+	}
+
 	usersCollection := utils.GetDatabaseCollection("users")
 	ctx, cancel := utils.GetDatabaseContext()
 	defer cancel()
@@ -862,7 +894,7 @@ func resetPassword(w http.ResponseWriter, r *http.Request) {
 		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}, bson.D{
 		{"$set", bson.D{
-			{"password", utils.GetHashedData(resetPasswordRequest.Password)},
+			{"password", hashedPassword},
 		}},
 	})
 	if updateErr != nil {

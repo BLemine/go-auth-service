@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go-auth-service/helpers"
 	"go-auth-service/routers"
 	"go-auth-service/utils"
 	"log"
@@ -27,7 +28,8 @@ func main() {
 	if configLoadErr != nil {
 		log.Printf("Warning: Error loading .env file: %v\n", configLoadErr)
 	}
-	//
+	helpers.EnsureIndexes()
+
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
 

@@ -43,7 +43,7 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		sessionErr := authSessionCollection.FindOne(ctx, bson.D{
 			{"connections", bson.D{
 				{"$elemMatch", bson.D{
-					{"token", tokenStr},
+					{"tokenHash", utils.GetSHA256Hash(tokenStr)},
 				}},
 			}},
 		}).Decode(&session)

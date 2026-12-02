@@ -185,7 +185,7 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 	filter := bson.D{
 		{"connections", bson.D{
 			{"$elemMatch", bson.D{
-				{"refreshToken", refreshTokenRequest.RefreshToken},
+				{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)},
 			}},
 		}},
 	}
@@ -258,13 +258,13 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 			{"userEmail", retrievedSession.UserEmail},
 			{"connections", bson.D{
 				{"$elemMatch", bson.D{
-					{"refreshToken", refreshTokenRequest.RefreshToken},
+					{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)},
 				}},
 			}},
 		},
 		bson.D{{"$set", bson.D{
-			{"connections.$.token", tokenStr},
-			{"connections.$.refreshToken", refreshTokenStr},
+			{"connections.$.tokenHash", utils.GetSHA256Hash(tokenStr)},
+			{"connections.$.refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
 			{"connections.$.expiration", tokenExpirationInMinutes},
 			{"connections.$.creationDate", bson.NewDateTimeFromTime(time.Now())},
 		}}},
@@ -332,10 +332,10 @@ func logout(w http.ResponseWriter, r *http.Request) {
 
 	selector := bson.A{}
 	if logoutRequest.Token != "" {
-		selector = append(selector, bson.D{{"token", logoutRequest.Token}})
+		selector = append(selector, bson.D{{"tokenHash", utils.GetSHA256Hash(logoutRequest.Token)}})
 	}
 	if logoutRequest.RefreshToken != "" {
-		selector = append(selector, bson.D{{"refreshToken", logoutRequest.RefreshToken}})
+		selector = append(selector, bson.D{{"refreshTokenHash", utils.GetSHA256Hash(logoutRequest.RefreshToken)}})
 	}
 
 	_, updateErr := authSessionCollection.UpdateOne(

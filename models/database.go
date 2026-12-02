@@ -17,10 +17,10 @@ type User struct {
 }
 
 type UserSession struct {
-	Token        string        `json:"token" bson:"token"`
-	RefreshToken string        `json:"refreshToken" bson:"refreshToken"`
-	Expiration   int           `json:"expiration" bson:"expiration"`
-	CreationDate bson.DateTime `json:"creationDate" bson:"creationDate"`
+	TokenHash        string        `json:"-" bson:"tokenHash"`
+	RefreshTokenHash string        `json:"-" bson:"refreshTokenHash"`
+	Expiration       int           `json:"expiration" bson:"expiration"`
+	CreationDate     bson.DateTime `json:"creationDate" bson:"creationDate"`
 }
 
 type AuthSession struct {

@@ -288,8 +288,9 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 	defer authSessionCancel()
 
 	sessionDoc := bson.D{
-		{"token", tokenStr},
-		{"refreshToken", refreshTokenStr},
+		// Only hashes are stored: a database leak must not hand out live tokens.
+		{"tokenHash", utils.GetSHA256Hash(tokenStr)},
+		{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
 		{"expiration", tokenExpirationInMinutes},
 		{"creationDate", bson.NewDateTimeFromTime(time.Now())},
 	}

@@ -31,12 +31,15 @@ type AuthSession struct {
 }
 
 type OTP struct {
-	Id            bson.ObjectID `json:"id" bson:"_id,omitempty"`
-	UserEmail     string        `json:"userEmail" bson:"userEmail"`
-	UserId        string        `json:"userId" bson:"userId"`
-	AttemptCount  int           `json:"attemptCount" bson:"attemptCount"`
-	Code          string        `json:"code" bson:"code"`
-	IsVerified    bool          `json:"isVerified" bson:"isVerified"`
-	CreationDate  bson.DateTime `json:"creationDate" bson:"creationDate"`
-	OperationType string        `json:"operationType" bson:"operationType"` // SIGN_UP, FORGOT_PASSWORD.
+	Id           bson.ObjectID `json:"id" bson:"_id,omitempty"`
+	UserEmail    string        `json:"userEmail" bson:"userEmail"`
+	UserId       string        `json:"userId" bson:"userId"`
+	AttemptCount int           `json:"attemptCount" bson:"attemptCount"`
+	Code         string        `json:"code" bson:"code"`
+	IsVerified   bool          `json:"isVerified" bson:"isVerified"`
+	// VerificationTokenHash is the SHA-256 of the single-use token handed out on confirmation.
+	VerificationTokenHash string        `json:"-" bson:"verificationTokenHash,omitempty"`
+	VerifiedAt            bson.DateTime `json:"-" bson:"verifiedAt,omitempty"`
+	CreationDate          bson.DateTime `json:"creationDate" bson:"creationDate"`
+	OperationType         string        `json:"operationType" bson:"operationType"` // SIGN_UP, FORGOT_PASSWORD.
 }

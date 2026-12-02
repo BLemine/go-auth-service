@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -83,4 +85,13 @@ func DecodeJSONRequest[T any](r *http.Request, dst *T) error {
 		return err
 	}
 	return nil
+}
+
+// GenerateSecureToken returns 32 random bytes, base64url-encoded.
+func GenerateSecureToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }

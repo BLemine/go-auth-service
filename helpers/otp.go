@@ -77,3 +77,72 @@ func VerifyOtp(email string, operationType string, code string) (models.OTP, *Au
 
 	return otp, nil
 }
+
+// VerificationTokenValidity is how long the token returned by a successful OTP
+// confirmation can be used to complete the flow (set a password).
+const VerificationTokenValidity = 10 * time.Minute
+
+// MarkOtpVerified marks a confirmed OTP as verified and returns a single-use
+// verification token. Only its SHA-256 hash is stored.
+func MarkOtpVerified(otp models.OTP) (string, *AuthError) {
+	internal := &AuthError{Code: http.StatusInternalServerError, Message: "Internal server error"}
+
+	token, err := utils.GenerateSecureToken()
+	if err != nil {
+		log.Println("Oops couldn't generate the verification token::: ", err)
+		return "", internal
+	}
+
+	otpCollection := utils.GetDatabaseCollection("otp")
+	ctx, cancel := utils.GetDatabaseContext()
+	defer cancel()
+
+	_, err = otpCollection.UpdateOne(ctx, bson.D{
+		{"_id", otp.Id},
+	}, bson.D{
+		{"$set", bson.D{
+			{"isVerified", true},
+			{"verificationTokenHash", utils.GetSHA256Hash(token)},
+			{"verifiedAt", utils.GetCurrentDateToTime()},
+		}},
+	})
+	if err != nil {
+		log.Println("Oops couldn't mark the otp as verified::: ", err)
+		return "", internal
+	}
+
+	return token, nil
+}
+
+// ConsumeVerificationToken atomically deletes the verified OTP matching the token,
+// so a token can complete its flow exactly once.
+func ConsumeVerificationToken(email string, operationType string, token string) *AuthError {
+	invalid := &AuthError{Code: http.StatusBadRequest, Message: "Invalid or expired verification token"}
+	if token == "" {
+		return invalid
+	}
+
+	otpCollection := utils.GetDatabaseCollection("otp")
+	ctx, cancel := utils.GetDatabaseContext()
+	defer cancel()
+
+	var otp models.OTP
+	err := otpCollection.FindOneAndDelete(ctx, bson.D{
+		{"userEmail", email},
+		{"operationType", operationType},
+		{"isVerified", true},
+		{"verificationTokenHash", utils.GetSHA256Hash(token)},
+	}).Decode(&otp)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return invalid
+	}
+	if err != nil {
+		log.Println("Oops couldn't consume the verification token::: ", err)
+		return &AuthError{Code: http.StatusInternalServerError, Message: "Internal server error"}
+	}
+
+	if time.Since(otp.VerifiedAt.Time()) > VerificationTokenValidity {
+		return invalid
+	}
+	return nil
+}

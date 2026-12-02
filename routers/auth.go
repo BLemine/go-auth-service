@@ -26,6 +26,8 @@ import (
 // @Param payload body models.LoginRequest true "Login request"
 // @Success 200 {object} models.LoginResponse
 // @Failure 400 {object} models.BaseResponse
+// @Failure 401 {object} models.BaseResponse
+// @Failure 429 {object} models.BaseResponse
 // @Failure 500 {object} models.BaseResponse
 // @Router /signIn [post]
 func getToken(w http.ResponseWriter, r *http.Request) {
@@ -56,42 +58,42 @@ func getToken(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := utils.GetDatabaseContext()
 	defer cancel()
 
-	// Check the user existence
+	// Check the user existence. Unknown users and wrong passwords get the same
+	// response, and both pay the cost of a bcrypt comparison, so usernames can't be
+	// enumerated by message or timing.
 	var user models.User
 	err := usersCollection.FindOne(ctx, bson.D{
 		{"username", loginReq.Username},
 	}).Decode(&user)
 
-	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			w.WriteHeader(http.StatusBadRequest)
-			w.Header().Set("Content-Type", "application/json")
-			render.JSON(w, r, models.BaseResponse{
-				Code:    001,
-				Message: "Invalid credentials",
-			})
-			return
-		}
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't find the user::: ", err)
 		return
 	}
 
+	storedHash := user.Password
+	if err != nil {
+		storedHash = utils.DummyPasswordHash()
+	}
+	passwordOk := utils.CheckPasswordHash(loginReq.Password, storedHash)
+
+	if err != nil || !passwordOk {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code:    001,
+			Message: "Invalid credentials",
+		})
+		return
+	}
+
+	// Only reveal the account state to someone who proved they know the password.
 	if user.Status != "CONFIRMED" {
 		w.WriteHeader(http.StatusUnauthorized)
 		render.JSON(w, r, models.BaseResponse{
 			Code:    001,
 			Message: "Account is not active",
-		})
-		return
-	}
-
-	if !utils.CheckPasswordHash(loginReq.Password, user.Password) {
-		w.WriteHeader(http.StatusBadRequest)
-		render.JSON(w, r, models.BaseResponse{
-			Code:    001,
-			Message: "Invalid credentials",
 		})
 		return
 	}

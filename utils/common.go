@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -57,6 +58,17 @@ func CheckPasswordHash(password string, storedHash string) bool {
 	}
 
 	return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(password)) == nil
+}
+
+var dummyPasswordHash = sync.OnceValue(func() string {
+	hashed, _ := bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), bcrypt.DefaultCost)
+	return string(hashed)
+})
+
+// DummyPasswordHash is a valid bcrypt hash to compare against when a user doesn't
+// exist, so the response time doesn't reveal whether the account exists.
+func DummyPasswordHash() string {
+	return dummyPasswordHash()
 }
 
 func GetSHA256Hash(data string) string {

@@ -17,17 +17,16 @@ type User struct {
 }
 
 type UserSession struct {
-	Id           string        `json:"id"`
-	Token        string        `json:"token"`
-	RefreshToken string        `json:"refreshToken"`
-	Expiration   int           `json:"expiration"`
-	CreationDate bson.DateTime `json:"creationDate"`
+	Token        string        `json:"token" bson:"token"`
+	RefreshToken string        `json:"refreshToken" bson:"refreshToken"`
+	Expiration   int           `json:"expiration" bson:"expiration"`
+	CreationDate bson.DateTime `json:"creationDate" bson:"creationDate"`
 }
 
 type AuthSession struct {
-	Id          string        `json:"id"`
-	UserEmail   string        `json:"userEmail"`
-	Connections []UserSession `json:"connections"`
+	Id          bson.ObjectID `json:"id" bson:"_id,omitempty"`
+	UserEmail   string        `json:"userEmail" bson:"userEmail"`
+	Connections []UserSession `json:"connections" bson:"connections"`
 }
 
 type OTP struct {

@@ -31,7 +31,8 @@ func main() {
 	if keyErr := helpers.InitSigningKey(); keyErr != nil {
 		log.Fatal("Oops couldn't load the JWT signing key::: ", keyErr)
 	}
-	helpers.EnsureIndexes()
+	// Index creation must not delay startup (e.g. while MongoDB is still coming up).
+	go helpers.EnsureIndexes()
 
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)

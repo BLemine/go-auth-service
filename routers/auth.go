@@ -582,16 +582,16 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		{"status", "DRAFT"},
 	}).Decode(&user)
 
+	if errors.Is(userSelectionErr, mongo.ErrNoDocuments) {
+		// No pending registration: unknown email, or the account is already completed.
+		w.WriteHeader(http.StatusBadRequest)
+		utils.WriteResponse(w, "No pending registration for this email")
+		return
+	}
 	if userSelectionErr != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't find the user::: ", userSelectionErr)
-		return
-	}
-
-	if user.Id == bson.NilObjectID {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "User with this email doesn't exist")
 		return
 	}
 

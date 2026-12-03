@@ -3,6 +3,7 @@ package utils
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -51,13 +52,22 @@ func IsLegacySHA256Hash(value string) bool {
 	return true
 }
 
+// CheckPasswordHash reports whether password matches storedHash.
+//
+// Every path costs exactly one bcrypt comparison, so the response time doesn't
+// reveal what kind of hash an account has: legacy SHA-256 hashes, empty values and
+// placeholders (such as unfinished signups) take as long as a real bcrypt check,
+// and as long as the dummy comparison done for unknown users.
 func CheckPasswordHash(password string, storedHash string) bool {
-	if storedHash == "" {
-		return false
+	if IsLegacySHA256Hash(storedHash) {
+		_ = bcrypt.CompareHashAndPassword([]byte(DummyPasswordHash()), []byte(password))
+		return subtle.ConstantTimeCompare([]byte(GetSHA256Hash(password)), []byte(storedHash)) == 1
 	}
 
-	if IsLegacySHA256Hash(storedHash) {
-		return GetSHA256Hash(password) == storedHash
+	if _, err := bcrypt.Cost([]byte(storedHash)); err != nil {
+		// Not a usable bcrypt hash (empty, placeholder, corrupted): never matches.
+		_ = bcrypt.CompareHashAndPassword([]byte(DummyPasswordHash()), []byte(password))
+		return false
 	}
 
 	return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(password)) == nil

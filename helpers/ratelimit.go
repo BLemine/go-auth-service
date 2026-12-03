@@ -33,27 +33,37 @@ func LimitByIP(requests int, window time.Duration) func(http.Handler) http.Handl
 	)
 }
 
-// LimitByBodyField limits requests per value of a JSON body field (e.g. username),
-// per route, so a single account can't be targeted from many IPs.
-// The body is restored for the handler.
-func LimitByBodyField(field string, requests int, window time.Duration) func(http.Handler) http.Handler {
+// LimitSignInByUsername limits sign-in attempts per target account, so a single
+// account can't be brute-forced from many IPs.
+//
+// The username is decoded exactly like the handler decodes it (into
+// models.LoginRequest with a json.Decoder), so JSON quirks such as case-insensitive
+// or duplicate keys resolve to the same account in both places. A key read any other
+// way could be made to differ from the account actually attacked.
+func LimitSignInByUsername(requests int, window time.Duration) func(http.Handler) http.Handler {
 	keyFunc := func(r *http.Request) (string, error) {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxKeyedBodySize))
+		prefix, err := io.ReadAll(io.LimitReader(r.Body, maxKeyedBodySize))
 		if err != nil {
 			return "", err
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		// Hand the handler the complete body: what we read, then whatever is left.
+		r.Body = readCloser{io.MultiReader(bytes.NewReader(prefix), r.Body), r.Body}
 
-		var payload map[string]any
-		if json.Unmarshal(body, &payload) != nil {
-			return "", nil // invalid bodies are rejected by the handler
+		var req models.LoginRequest
+		if json.NewDecoder(bytes.NewReader(prefix)).Decode(&req) != nil {
+			// Undecodable (or oversized) bodies share one bucket; the handler rejects them.
+			return "", nil
 		}
-		value, _ := payload[field].(string)
-		return strings.ToLower(strings.TrimSpace(value)), nil
+		return strings.ToLower(strings.TrimSpace(req.Username)), nil
 	}
 
 	return httprate.Limit(requests, window,
 		httprate.WithKeyFuncs(keyFunc, httprate.KeyByEndpoint),
 		httprate.WithLimitHandler(tooManyRequests),
 	)
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
 }

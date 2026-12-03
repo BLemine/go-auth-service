@@ -855,7 +855,7 @@ func getMe(w http.ResponseWriter, r *http.Request) {
 
 func AuthRouter(r chi.Router) {
 	perIP := helpers.LimitByIP
-	r.With(perIP(10, time.Minute), helpers.LimitByBodyField("username", 5, time.Minute)).Post("/signIn", getToken)
+	r.With(perIP(10, time.Minute), helpers.LimitSignInByUsername(5, time.Minute)).Post("/signIn", getToken)
 	r.With(perIP(30, time.Minute)).Post("/refreshToken", refreshToken)
 	r.Post("/logout", logout)
 	// email validation -> otp confirmation -> firstname, lastname, password, password confirmation -> success screen

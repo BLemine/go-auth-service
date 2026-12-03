@@ -27,6 +27,8 @@ import (
 // @Param payload body models.LoginRequest true "Login request"
 // @Success 200 {object} models.LoginResponse
 // @Failure 400 {object} models.BaseResponse
+// @Failure 401 {object} models.BaseResponse
+// @Failure 429 {object} models.BaseResponse
 // @Failure 500 {object} models.BaseResponse
 // @Router /signIn [post]
 func getToken(w http.ResponseWriter, r *http.Request) {
@@ -57,28 +59,57 @@ func getToken(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := utils.GetDatabaseContext()
 	defer cancel()
 
-	// Check the user existence
+	// Check the user existence. Unknown users and wrong passwords get the same
+	// response, and both pay the cost of a bcrypt comparison, so usernames can't be
+	// enumerated by message or timing.
 	var user models.User
 	err := usersCollection.FindOne(ctx, bson.D{
 		{"username", loginReq.Username},
-		{"password", utils.GetHashedData(loginReq.Password)},
-		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}).Decode(&user)
 
-	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			w.WriteHeader(http.StatusBadRequest)
-			w.Header().Set("Content-Type", "application/json")
-			render.JSON(w, r, models.BaseResponse{
-				Code:    001,
-				Message: "Invalid credentials",
-			})
-			return
-		}
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't find the user::: ", err)
 		return
+	}
+
+	storedHash := user.Password
+	if err != nil {
+		storedHash = utils.DummyPasswordHash()
+	}
+	passwordOk := utils.CheckPasswordHash(loginReq.Password, storedHash)
+
+	if err != nil || !passwordOk {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code:    001,
+			Message: "Invalid credentials",
+		})
+		return
+	}
+
+	// Only reveal the account state to someone who proved they know the password.
+	if user.Status != "CONFIRMED" {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code:    001,
+			Message: "Account is not active",
+		})
+		return
+	}
+
+	// Upgrade legacy unsalted SHA-256 hashes to bcrypt now that we have the plaintext.
+	if utils.IsLegacySHA256Hash(user.Password) {
+		if upgraded, hashErr := utils.HashPassword(loginReq.Password); hashErr == nil {
+			_, upgradeErr := usersCollection.UpdateOne(ctx,
+				bson.D{{"_id", user.Id}, {"password", user.Password}},
+				bson.D{{"$set", bson.D{{"password", upgraded}}}},
+			)
+			if upgradeErr != nil {
+				log.Println("Oops couldn't upgrade the legacy password hash::: ", upgradeErr)
+			}
+		}
 	}
 
 	// --------
@@ -155,7 +186,7 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 	filter := bson.D{
 		{"connections", bson.D{
 			{"$elemMatch", bson.D{
-				{"refreshToken", refreshTokenRequest.RefreshToken},
+				{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)},
 			}},
 		}},
 	}
@@ -176,7 +207,7 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken); err != nil {
+	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken, helpers.TokenTypeRefresh); err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		render.JSON(w, r, models.BaseResponse{
 			Code: 1, Message: "Invalid or expired refresh-token",
@@ -192,7 +223,6 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 	var user models.User
 	userSelectionErr := usersCollection.FindOne(userCtx, bson.D{
 		{"email", retrievedSession.UserEmail},
-		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}).Decode(&user)
 
 	if userSelectionErr != nil {
@@ -201,6 +231,14 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 			Code: 1, Message: "Couldn't find the user attached to this refresh-token",
 		})
 		log.Println("Oops couldn't find the user attached to this refresh-token ::: ", userSelectionErr)
+		return
+	}
+
+	if user.Status != "CONFIRMED" {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code: 1, Message: "Account is not active",
+		})
 		return
 	}
 
@@ -221,13 +259,13 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 			{"userEmail", retrievedSession.UserEmail},
 			{"connections", bson.D{
 				{"$elemMatch", bson.D{
-					{"refreshToken", refreshTokenRequest.RefreshToken},
+					{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)},
 				}},
 			}},
 		},
 		bson.D{{"$set", bson.D{
-			{"connections.$.token", tokenStr},
-			{"connections.$.refreshToken", refreshTokenStr},
+			{"connections.$.tokenHash", utils.GetSHA256Hash(tokenStr)},
+			{"connections.$.refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
 			{"connections.$.expiration", tokenExpirationInMinutes},
 			{"connections.$.creationDate", bson.NewDateTimeFromTime(time.Now())},
 		}}},
@@ -295,10 +333,10 @@ func logout(w http.ResponseWriter, r *http.Request) {
 
 	selector := bson.A{}
 	if logoutRequest.Token != "" {
-		selector = append(selector, bson.D{{"token", logoutRequest.Token}})
+		selector = append(selector, bson.D{{"tokenHash", utils.GetSHA256Hash(logoutRequest.Token)}})
 	}
 	if logoutRequest.RefreshToken != "" {
-		selector = append(selector, bson.D{{"refreshToken", logoutRequest.RefreshToken}})
+		selector = append(selector, bson.D{{"refreshTokenHash", utils.GetSHA256Hash(logoutRequest.RefreshToken)}})
 	}
 
 	_, updateErr := authSessionCollection.UpdateOne(
@@ -360,8 +398,6 @@ func sendSignUpEmailOtp(w http.ResponseWriter, r *http.Request) {
 
 	count, err := usersCollection.CountDocuments(ctx, bson.D{
 		{"email", emailValidationRequest.Email},
-		{"firstName", emailValidationRequest.Firstname},
-		{"lastName", emailValidationRequest.Lastname},
 		{"status", bson.M{"$ne": "DRAFT"}},
 	})
 
@@ -445,7 +481,7 @@ func sendSignUpEmailOtp(w http.ResponseWriter, r *http.Request) {
 // @Accept json
 // @Produce json
 // @Param payload body models.SignUpEmailOtpConfirmation true "Signup OTP confirmation"
-// @Success 200 {string} string "OTP confirmed successfully"
+// @Success 200 {object} models.OtpConfirmationResponse
 // @Failure 400 {object} models.BaseResponse
 // @Failure 500 {object} models.BaseResponse
 // @Router /signUp/otp [post]
@@ -463,57 +499,19 @@ func confirmSignUpOtp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	otpCollection := utils.GetDatabaseCollection("otp")
-	otpCtx, otpCancel := utils.GetDatabaseContext()
-	defer otpCancel()
-
-	var existingOtp models.OTP
-	otpSelectionErr := otpCollection.FindOne(otpCtx, bson.D{
-		{"operationType", "SIGN_UP"},
-		{"code", emailOtpConfirmationRequest.Code},
-		{"userEmail", emailOtpConfirmationRequest.Email},
-	}).Decode(&existingOtp)
-
-	if errors.Is(otpSelectionErr, mongo.ErrNoDocuments) {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "Invalid OTP")
-		return
-	}
-	if otpSelectionErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		log.Println("Oops an error occurred during finding otp ::: ", otpSelectionErr)
+	existingOtp, otpErr := helpers.VerifyOtp(emailOtpConfirmationRequest.Email, "SIGN_UP", emailOtpConfirmationRequest.Code)
+	if otpErr != nil {
+		w.WriteHeader(otpErr.Code)
+		utils.WriteResponse(w, otpErr.Message)
 		return
 	}
 
-	// check attempts
-	hasExceededAttemptCount, blockedTime, updatingOtpErr := helpers.OtpChecker(existingOtp)
-	if updatingOtpErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		log.Println("Oops couldn't update the otp::: ", updatingOtpErr)
-		return
-	} else if hasExceededAttemptCount {
-		w.WriteHeader(http.StatusBadRequest)
-		message := "You've exceeded the limit of attempts. Please try again after " + strconv.Itoa(blockedTime) + " minutes"
-		utils.WriteResponse(w, message)
+	verificationToken, verifyErr := helpers.MarkOtpVerified(existingOtp)
+	if verifyErr != nil {
+		w.WriteHeader(verifyErr.Code)
+		utils.WriteResponse(w, verifyErr.Message)
 		return
 	}
-
-	diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-	if diff > 5 {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP has expired")
-		return
-	}
-
-	otpCollection.FindOneAndUpdate(otpCtx, bson.D{
-		{"_id", existingOtp.Id},
-	}, bson.D{
-		{"$set", bson.D{
-			{"isVerified", true},
-		}},
-	})
 
 	usersCollection := utils.GetDatabaseCollection("users")
 	userCtx, userCancel := utils.GetDatabaseContext()
@@ -532,8 +530,10 @@ func confirmSignUpOtp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	utils.WriteResponse(w, "OTP confirmed successfully")
+	render.JSON(w, r, models.OtpConfirmationResponse{
+		Message:           "OTP confirmed successfully",
+		VerificationToken: verificationToken,
+	})
 	return
 }
 
@@ -572,6 +572,11 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		utils.WriteResponse(w, "Password and confirmation do not match")
 		return
 	}
+	if len(signUpPersonalDetailsRequest.Password) > utils.MaxPasswordBytes {
+		w.WriteHeader(http.StatusBadRequest)
+		utils.WriteResponse(w, "Password must be at most "+strconv.Itoa(utils.MaxPasswordBytes)+" bytes")
+		return
+	}
 
 	usersCollection := utils.GetDatabaseCollection("users")
 	ctx, cancel := utils.GetDatabaseContext()
@@ -583,16 +588,16 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		{"status", "DRAFT"},
 	}).Decode(&user)
 
+	if errors.Is(userSelectionErr, mongo.ErrNoDocuments) {
+		// No pending registration: unknown email, or the account is already completed.
+		w.WriteHeader(http.StatusBadRequest)
+		utils.WriteResponse(w, "No pending registration for this email")
+		return
+	}
 	if userSelectionErr != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't find the user::: ", userSelectionErr)
-		return
-	}
-
-	if user.Id == bson.NilObjectID {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "User with this email doesn't exist")
 		return
 	}
 
@@ -602,29 +607,18 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	otpCollection := utils.GetDatabaseCollection("otp")
-	otpCtx, otpCancel := utils.GetDatabaseContext()
-	defer otpCancel()
-	var verifiedOtp models.OTP
-	otpErr := otpCollection.FindOne(otpCtx, bson.D{
-		{"userEmail", signUpPersonalDetailsRequest.Email},
-		{"operationType", "SIGN_UP"},
-		{"isVerified", true},
-	}).Decode(&verifiedOtp)
-	if errors.Is(otpErr, mongo.ErrNoDocuments) {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP verification required")
-		return
-	}
-	if otpErr != nil {
+	// Hash before consuming the single-use token, so a failure here never burns it.
+	hashedPassword, hashErr := utils.HashPassword(signUpPersonalDetailsRequest.Password)
+	if hashErr != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
+		log.Println("Oops couldn't hash the password::: ", hashErr)
 		return
 	}
-	diff := utils.GetDifferenceAbsTwoDatesInMinutes(verifiedOtp.CreationDate, utils.GetCurrentDateToTime())
-	if diff > 10 {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP has expired")
+
+	if tokenErr := helpers.ConsumeVerificationToken(signUpPersonalDetailsRequest.Email, "SIGN_UP", signUpPersonalDetailsRequest.VerificationToken); tokenErr != nil {
+		w.WriteHeader(tokenErr.Code)
+		utils.WriteResponse(w, tokenErr.Message)
 		return
 	}
 
@@ -633,7 +627,7 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 	}, bson.D{
 		{"$set", bson.D{
 			{"status", "CONFIRMED"},
-			{"password", utils.GetHashedData(signUpPersonalDetailsRequest.Password)},
+			{"password", hashedPassword},
 		}},
 	})
 
@@ -719,7 +713,7 @@ func sendPasswordResetOtp(w http.ResponseWriter, r *http.Request) {
 // @Accept json
 // @Produce json
 // @Param payload body models.PasswordResetOtpConfirmation true "Password reset OTP confirmation"
-// @Success 200 {string} string "OTP confirmed successfully"
+// @Success 200 {object} models.OtpConfirmationResponse
 // @Failure 400 {object} models.BaseResponse
 // @Failure 500 {object} models.BaseResponse
 // @Router /reset-password/otp [post]
@@ -737,57 +731,24 @@ func confirmPasswordResetOtp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	otpCollection := utils.GetDatabaseCollection("otp")
-	otpCtx, otpCancel := utils.GetDatabaseContext()
-	defer otpCancel()
-
-	var existingOtp models.OTP
-	otpSelectionErr := otpCollection.FindOne(otpCtx, bson.D{
-		{"operationType", "FORGOT_PASSWORD"},
-		{"code", resetOtpRequest.Code},
-		{"userEmail", resetOtpRequest.Email},
-	}).Decode(&existingOtp)
-
-	if errors.Is(otpSelectionErr, mongo.ErrNoDocuments) {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "Invalid OTP")
-		return
-	}
-	if otpSelectionErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
+	existingOtp, otpErr := helpers.VerifyOtp(resetOtpRequest.Email, "FORGOT_PASSWORD", resetOtpRequest.Code)
+	if otpErr != nil {
+		w.WriteHeader(otpErr.Code)
+		utils.WriteResponse(w, otpErr.Message)
 		return
 	}
 
-	hasExceededAttemptCount, blockedTime, updatingOtpErr := helpers.OtpChecker(existingOtp)
-	if updatingOtpErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		return
-	} else if hasExceededAttemptCount {
-		w.WriteHeader(http.StatusBadRequest)
-		message := "You've exceeded the limit of attempts. Please try again after " + strconv.Itoa(blockedTime) + " minutes"
-		utils.WriteResponse(w, message)
+	verificationToken, verifyErr := helpers.MarkOtpVerified(existingOtp)
+	if verifyErr != nil {
+		w.WriteHeader(verifyErr.Code)
+		utils.WriteResponse(w, verifyErr.Message)
 		return
 	}
 
-	diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-	if diff > 5 {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP has expired")
-		return
-	}
-
-	otpCollection.FindOneAndUpdate(otpCtx, bson.D{
-		{"_id", existingOtp.Id},
-	}, bson.D{
-		{"$set", bson.D{
-			{"isVerified", true},
-		}},
+	render.JSON(w, r, models.OtpConfirmationResponse{
+		Message:           "OTP confirmed successfully",
+		VerificationToken: verificationToken,
 	})
-
-	w.WriteHeader(http.StatusOK)
-	utils.WriteResponse(w, "OTP confirmed successfully")
 }
 
 /*
@@ -825,31 +786,24 @@ func resetPassword(w http.ResponseWriter, r *http.Request) {
 		utils.WriteResponse(w, "Password and confirmation do not match")
 		return
 	}
-
-	otpCollection := utils.GetDatabaseCollection("otp")
-	otpCtx, otpCancel := utils.GetDatabaseContext()
-	defer otpCancel()
-	var verifiedOtp models.OTP
-	otpErr := otpCollection.FindOne(otpCtx, bson.D{
-		{"userEmail", resetPasswordRequest.Email},
-		{"operationType", "FORGOT_PASSWORD"},
-		{"isVerified", true},
-	}).Decode(&verifiedOtp)
-	if errors.Is(otpErr, mongo.ErrNoDocuments) {
+	if len(resetPasswordRequest.Password) > utils.MaxPasswordBytes {
 		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP verification required")
+		utils.WriteResponse(w, "Password must be at most "+strconv.Itoa(utils.MaxPasswordBytes)+" bytes")
 		return
 	}
-	if otpErr != nil {
+
+	// Hash before consuming the single-use token, so a failure here never burns it.
+	hashedPassword, hashErr := utils.HashPassword(resetPasswordRequest.Password)
+	if hashErr != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
+		log.Println("Oops couldn't hash the password::: ", hashErr)
 		return
 	}
 
-	diff := utils.GetDifferenceAbsTwoDatesInMinutes(verifiedOtp.CreationDate, utils.GetCurrentDateToTime())
-	if diff > 10 {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "OTP has expired")
+	if tokenErr := helpers.ConsumeVerificationToken(resetPasswordRequest.Email, "FORGOT_PASSWORD", resetPasswordRequest.VerificationToken); tokenErr != nil {
+		w.WriteHeader(tokenErr.Code)
+		utils.WriteResponse(w, tokenErr.Message)
 		return
 	}
 
@@ -862,7 +816,7 @@ func resetPassword(w http.ResponseWriter, r *http.Request) {
 		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}, bson.D{
 		{"$set", bson.D{
-			{"password", utils.GetHashedData(resetPasswordRequest.Password)},
+			{"password", hashedPassword},
 		}},
 	})
 	if updateErr != nil {
@@ -913,17 +867,18 @@ func getMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func AuthRouter(r chi.Router) {
-	r.Post("/signIn", getToken)
-	r.Post("/refreshToken", refreshToken)
+	perIP := helpers.LimitByIP
+	r.With(perIP(10, time.Minute), helpers.LimitSignInByUsername(5, time.Minute)).Post("/signIn", getToken)
+	r.With(perIP(30, time.Minute)).Post("/refreshToken", refreshToken)
 	r.Post("/logout", logout)
 	// email validation -> otp confirmation -> firstname, lastname, password, password confirmation -> success screen
 	// then the user can do an upgrade inside the app
-	r.Post("/signUp/email", sendSignUpEmailOtp)
-	r.Post("/signUp/otp", confirmSignUpOtp)
-	r.Post("/signUp/personal-details", addSignUpPersonalDetails)
-	r.Post("/reset-password/email", sendPasswordResetOtp)
-	r.Post("/reset-password/otp", confirmPasswordResetOtp)
-	r.Post("/reset-password", resetPassword)
+	r.With(perIP(5, 10*time.Minute)).Post("/signUp/email", sendSignUpEmailOtp)
+	r.With(perIP(10, time.Minute)).Post("/signUp/otp", confirmSignUpOtp)
+	r.With(perIP(10, time.Minute)).Post("/signUp/personal-details", addSignUpPersonalDetails)
+	r.With(perIP(5, 10*time.Minute)).Post("/reset-password/email", sendPasswordResetOtp)
+	r.With(perIP(10, time.Minute)).Post("/reset-password/otp", confirmPasswordResetOtp)
+	r.With(perIP(10, time.Minute)).Post("/reset-password", resetPassword)
 
 	r.With(helpers.AuthMiddleware).Get("/me", getMe)
 }

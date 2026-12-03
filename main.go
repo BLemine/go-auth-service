@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go-auth-service/helpers"
 	"go-auth-service/routers"
 	"go-auth-service/utils"
 	"log"
@@ -27,11 +28,17 @@ func main() {
 	if configLoadErr != nil {
 		log.Printf("Warning: Error loading .env file: %v\n", configLoadErr)
 	}
-	//
+	if keyErr := helpers.InitSigningKey(); keyErr != nil {
+		log.Fatal("Oops couldn't load the JWT signing key::: ", keyErr)
+	}
+	// Index creation must not delay startup (e.g. while MongoDB is still coming up).
+	go helpers.EnsureIndexes()
+
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
 
 	r.Route("/auth", routers.AuthRouter)
+	r.Get("/.well-known/jwks.json", helpers.JWKSHandler)
 	r.Get("/swagger/*", httpSwagger.WrapHandler)
 
 	err := utils.StartApp(":8080", r)

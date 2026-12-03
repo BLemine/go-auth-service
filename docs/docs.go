@@ -268,9 +268,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OTP confirmed successfully",
+                        "description": "OK",
                         "schema": {
-                            "type": "string"
+                            "$ref": "#/definitions/models.OtpConfirmationResponse"
                         }
                     },
                     "400": {
@@ -321,6 +321,18 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.BaseResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.BaseResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/models.BaseResponse"
                         }
@@ -406,9 +418,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OTP confirmed successfully",
+                        "description": "OK",
                         "schema": {
-                            "type": "string"
+                            "$ref": "#/definitions/models.OtpConfirmationResponse"
                         }
                     },
                     "400": {
@@ -524,6 +536,18 @@ const docTemplate = `{
                 }
             }
         },
+        "models.OtpConfirmationResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "verificationToken": {
+                    "description": "VerificationToken must be sent with the next step of the flow. It is single-use\nand expires after 10 minutes.",
+                    "type": "string"
+                }
+            }
+        },
         "models.PasswordResetEmailRequest": {
             "type": "object",
             "properties": {
@@ -553,6 +577,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "passwordConfirmation": {
+                    "type": "string"
+                },
+                "verificationToken": {
                     "type": "string"
                 }
             }
@@ -600,6 +627,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "passwordConfirmation": {
+                    "type": "string"
+                },
+                "verificationToken": {
                     "type": "string"
                 }
             }

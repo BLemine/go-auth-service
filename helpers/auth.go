@@ -19,6 +19,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
+const (
+	TokenTypeAccess  = "access"
+	TokenTypeRefresh = "refresh"
+)
+
 type AuthError struct {
 	Code    int
 	Message string
@@ -28,25 +33,23 @@ func (e AuthError) Error() string {
 	return e.Message
 }
 
-func sendOtpMail(w http.ResponseWriter, email string, otpCode string, validityInMinutes int) {
+// sendOtpMail emails the code. It never writes to the HTTP response: the caller
+// decides what the client sees, so failure details stay in the server logs.
+func sendOtpMail(email string, otpCode string, validityInMinutes int) error {
 	htmlContent, err := utils.RenderTemplate("email-verification.html", map[string]any{
 		"verificationCode":  otpCode,
 		"validityInMinutes": validityInMinutes,
 	})
 	if err != nil {
-		log.Println("template render error:", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	// loading mailing common config
-	commonMailingConfig, mailingConfigErr := config.GetMailingCommonConfig()
-	if mailingConfigErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		log.Println("Couldn't load 'mailing-common' config with error:", mailingConfigErr)
-		return
+		return fmt.Errorf("render otp template: %w", err)
 	}
 
-	sendingMailErr := utils.SendMail(
+	commonMailingConfig, err := config.GetMailingCommonConfig()
+	if err != nil {
+		return fmt.Errorf("load mailing-common config: %w", err)
+	}
+
+	err = utils.SendMail(
 		models.SendMailRequest{
 			Source: models.MailSource{
 				Name:  commonMailingConfig.SourceName,
@@ -61,12 +64,10 @@ func sendOtpMail(w http.ResponseWriter, email string, otpCode string, validityIn
 			Body:    htmlContent,
 		},
 	)
-	if sendingMailErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		log.Println("Oops couldn't send the mail", sendingMailErr)
-		return
+	if err != nil {
+		return fmt.Errorf("send otp mail: %w", err)
 	}
+	return nil
 }
 
 func SendAccountCreationMail(user models.User) error {
@@ -118,52 +119,6 @@ func SendAccountCreationMail(user models.User) error {
 	return nil
 }
 
-// OtpChecker returns (hasExceededAttemptCount, error)
-func OtpChecker(existingOtp models.OTP) (bool, int, error) {
-	otpCollection := utils.GetDatabaseCollection("otp")
-	otpCtx, otpCancel := utils.GetDatabaseContext()
-	defer otpCancel()
-
-	if existingOtp.AttemptCount < 3 {
-		// do nothing in the step of sending-email-verification-code
-		// increment existingOtp.AttemptCount in the otp-confirmation step
-		existingOtp.AttemptCount += 1
-		// Persist the changes to database
-		_, updateErr := otpCollection.UpdateOne(otpCtx, bson.D{
-			{"_id", existingOtp.Id},
-		}, bson.D{
-			{"$set", bson.D{
-				{"attemptCount", existingOtp.AttemptCount},
-			}},
-		})
-
-		return false, 0, updateErr
-
-	} else {
-		// check diff creationDate with currentDate
-		diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-		if diff > 3 {
-			existingOtp.AttemptCount = 0
-			existingOtp.CreationDate = utils.GetCurrentDateToTime()
-
-			// Persist the changes to database
-			_, updateErr := otpCollection.UpdateOne(otpCtx, bson.D{
-				{"_id", existingOtp.Id},
-			}, bson.D{
-				{"$set", bson.D{
-					{"attemptCount", existingOtp.AttemptCount},
-					{"creationDate", existingOtp.CreationDate},
-				}},
-			})
-
-			return false, 0, updateErr
-
-		} else {
-			return true, diff, nil
-		}
-	}
-}
-
 func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string, operationType string) {
 	// Email OTP handling
 	otpCollection := utils.GetDatabaseCollection("otp")
@@ -192,11 +147,11 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 	}
 
 	if existingOtp.Id != bson.NilObjectID {
-		diff := utils.GetDifferenceAbsTwoDatesInMinutes(existingOtp.CreationDate, utils.GetCurrentDateToTime())
-		if existingOtp.AttemptCount >= 3 && diff <= 3 {
-			w.WriteHeader(http.StatusBadRequest)
-			message := "You've already exceeded the limit of attempts. Please try again after " + strconv.Itoa(3-diff) + " minutes"
-			render.JSON(w, r, message)
+		sinceLastCode := time.Since(existingOtp.CreationDate.Time())
+		if sinceLastCode < OtpResendCooldown {
+			w.WriteHeader(http.StatusTooManyRequests)
+			wait := int((OtpResendCooldown - sinceLastCode).Seconds()) + 1
+			render.JSON(w, r, "Please wait "+strconv.Itoa(wait)+" seconds before requesting a new code")
 			return
 		}
 
@@ -233,7 +188,25 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 		}
 	}
 
-	sendOtpMail(w, userEmail, otpCode, 5)
+	if mailErr := sendOtpMail(userEmail, otpCode, int(OtpValidity/time.Minute)); mailErr != nil {
+		log.Println("Oops couldn't send the otp mail::: ", mailErr)
+
+		// The user never received this code: drop it so it can't be guessed and the
+		// resend cooldown doesn't block an immediate retry.
+		_, cleanupErr := otpCollection.DeleteOne(otpCtx, bson.D{
+			{"userEmail", userEmail},
+			{"operationType", operationType},
+			{"code", otpCode},
+		})
+		if cleanupErr != nil {
+			log.Println("Oops couldn't remove the unsent otp::: ", cleanupErr)
+		}
+
+		w.WriteHeader(http.StatusInternalServerError)
+		utils.WriteResponse(w, "Internal server error")
+		return
+	}
+
 	render.JSON(w, r, "Check your email for the verification code")
 
 }
@@ -247,14 +220,27 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 		return "", "", 0, 0, jwtConfigErr
 	}
 
-	var tokenStr string
-	var refreshTokenStr string
+	signer, signerErr := loadSigningKey()
+	if signerErr != nil {
+		return "", "", 0, 0, signerErr
+	}
 
-	key := []byte(jwtConfig.TokenSecretKey)
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256,
+	// A unique jti makes every token distinct. Without it, RS256 is deterministic and
+	// two tokens issued for the same user in the same second would be identical,
+	// which defeats refresh-token rotation.
+	accessJti, accessJtiErr := utils.GenerateSecureToken()
+	refreshJti, refreshJtiErr := utils.GenerateSecureToken()
+	if accessJtiErr != nil || refreshJtiErr != nil {
+		return "", "", 0, 0, AuthError{Code: 001, Message: "Oops couldn't generate the token id"}
+	}
+	issuedAt := time.Now().Unix()
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256,
 		jwt.MapClaims{
 			"iss":      baseUrl,
 			"sub":      user.Id.Hex(),
+			"type":     TokenTypeAccess,
+			"jti":      accessJti,
+			"iat":      issuedAt,
 			"username": user.Username,
 			"userId":   user.Id,
 			"roles":    user.Roles,
@@ -262,16 +248,22 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 			"exp":      time.Now().Add(time.Duration(jwtConfig.TokenExpirationInMinutes) * time.Minute).Unix(), // Token expires in 24 hours
 		})
 
-	refreshToken := jwt.NewWithClaims(jwt.SigningMethodHS256,
+	refreshToken := jwt.NewWithClaims(jwt.SigningMethodRS256,
 		jwt.MapClaims{
 			"iss":   baseUrl,
 			"sub":   user.Id.Hex(),
+			"type":  TokenTypeRefresh,
+			"jti":   refreshJti,
+			"iat":   issuedAt,
 			"email": user.Email,
 			"exp":   time.Now().Add(time.Duration(jwtConfig.RefreshTokenExpirationInHours) * time.Hour).Unix(), // Token expires in 24 hours
 		})
 
-	tokenStr, tokenSigningErr := token.SignedString(key)
-	refreshTokenStr, refreshTokenSigningErr := refreshToken.SignedString(key)
+	token.Header["kid"] = signer.kid
+	refreshToken.Header["kid"] = signer.kid
+
+	tokenStr, tokenSigningErr := token.SignedString(signer.private)
+	refreshTokenStr, refreshTokenSigningErr := refreshToken.SignedString(signer.private)
 
 	if tokenSigningErr != nil || refreshTokenSigningErr != nil {
 		return "", "", 0, 0, AuthError{Code: 001, Message: "Oops couldn't sign the token"}
@@ -280,19 +272,18 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 	return tokenStr, refreshTokenStr, jwtConfig.TokenExpirationInMinutes, jwtConfig.RefreshTokenExpirationInHours, nil
 }
 
-func ValidateJWT(tokenStr string) (jwt.MapClaims, error) {
-	jwtConfig, jwtConfigErr := config.GetJWTConfig()
-	if jwtConfigErr != nil {
-		return nil, jwtConfigErr
+func ValidateJWT(tokenStr string, expectedType string) (jwt.MapClaims, error) {
+	signer, signerErr := loadSigningKey()
+	if signerErr != nil {
+		return nil, signerErr
 	}
 
-	key := []byte(jwtConfig.TokenSecretKey)
 	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, fmt.Errorf("unexpected signing method")
+		if kid, _ := t.Header["kid"].(string); kid != signer.kid {
+			return nil, errors.New("unknown signing key")
 		}
-		return key, nil
-	})
+		return &signer.private.PublicKey, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}))
 	if err != nil || token == nil || !token.Valid {
 		return nil, errors.New("invalid token")
 	}
@@ -310,6 +301,14 @@ func ValidateJWT(tokenStr string) (jwt.MapClaims, error) {
 		return nil, errors.New("token expired")
 	}
 
+	tokenType, ok := claims["type"].(string)
+	if !ok || tokenType == "" {
+		return nil, errors.New("missing token type")
+	}
+	if expectedType != "" && tokenType != expectedType {
+		return nil, errors.New("invalid token type")
+	}
+
 	return claims, nil
 }
 
@@ -319,8 +318,9 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 	defer authSessionCancel()
 
 	sessionDoc := bson.D{
-		{"token", tokenStr},
-		{"refreshToken", refreshTokenStr},
+		// Only hashes are stored: a database leak must not hand out live tokens.
+		{"tokenHash", utils.GetSHA256Hash(tokenStr)},
+		{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
 		{"expiration", tokenExpirationInMinutes},
 		{"creationDate", bson.NewDateTimeFromTime(time.Now())},
 	}
@@ -336,15 +336,21 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 		return sessionErr
 	}
 
-	// clean up old sessions
-	cutoff := bson.NewDateTimeFromTime(time.Now().Add(-1 * time.Hour))
+	// clean up sessions whose refresh token can no longer be used
+	jwtConfig, jwtConfigErr := config.GetJWTConfig()
+	if jwtConfigErr != nil {
+		log.Println("Oops couldn't load the jwt config for session cleanup::: ", jwtConfigErr)
+		return nil
+	}
+	refreshLifetime := time.Duration(jwtConfig.RefreshTokenExpirationInHours) * time.Hour
+	cutoff := bson.NewDateTimeFromTime(time.Now().Add(-refreshLifetime))
 
 	_, oldSessionsDeletionErr := authSessionCollection.UpdateMany(
 		authSessionCtx,
 		bson.D{}, // all auth-session docs
 		bson.D{{"$pull", bson.D{
 			{"connections", bson.D{
-				{"creationDate", cutoff}},
+				{"creationDate", bson.D{{"$lt", cutoff}}}},
 			}},
 		}},
 	)

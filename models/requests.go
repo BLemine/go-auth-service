@@ -22,6 +22,7 @@ type SignUpEmailOtpConfirmation struct {
 
 type SignUpPersonalDetailsRequest struct {
 	Email                string `json:"email"`
+	VerificationToken    string `json:"verificationToken"`
 	Password             string `json:"password"`
 	PasswordConfirmation string `json:"passwordConfirmation"`
 }
@@ -42,6 +43,7 @@ type PasswordResetOtpConfirmation struct {
 
 type PasswordResetRequest struct {
 	Email                string `json:"email"`
+	VerificationToken    string `json:"verificationToken"`
 	Password             string `json:"password"`
 	PasswordConfirmation string `json:"passwordConfirmation"`
 }

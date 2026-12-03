@@ -6,7 +6,6 @@ import (
 )
 
 type TokenConfig struct {
-	TokenSecretKey                string
 	TokenExpirationInMinutes      int
 	RefreshTokenExpirationInHours int
 }
@@ -20,7 +19,6 @@ func (e JWTConfigError) Error() string {
 }
 
 func GetJWTConfig() (TokenConfig, error) {
-	tokenSecretKey := os.Getenv("TOKEN_SECRET_KEY")
 	tokenExpirationInMinutesStr := os.Getenv("TOKEN_EXPIRATION_IN_MINUTES")
 	refreshTokenExpirationInHoursStr := os.Getenv("REFRESH_TOKEN_EXPIRATION_IN_HOURS")
 
@@ -32,7 +30,6 @@ func GetJWTConfig() (TokenConfig, error) {
 	}
 
 	return TokenConfig{
-		TokenSecretKey:                tokenSecretKey,
 		TokenExpirationInMinutes:      tokenExpirationInMinutes,
 		RefreshTokenExpirationInHours: refreshTokenExpirationInHours,
 	}, nil

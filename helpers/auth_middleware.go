@@ -28,7 +28,7 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-		claims, err := ValidateJWT(tokenStr)
+		claims, err := ValidateJWT(tokenStr, TokenTypeAccess)
 		if err != nil {
 			w.WriteHeader(http.StatusUnauthorized)
 			utils.WriteResponse(w, "Invalid or expired token")
@@ -43,7 +43,7 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		sessionErr := authSessionCollection.FindOne(ctx, bson.D{
 			{"connections", bson.D{
 				{"$elemMatch", bson.D{
-					{"token", tokenStr},
+					{"tokenHash", utils.GetSHA256Hash(tokenStr)},
 				}},
 			}},
 		}).Decode(&session)

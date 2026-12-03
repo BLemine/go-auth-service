@@ -12,6 +12,7 @@
 - `BREVO_API_KEY`
 - `SUPPORT_EMAIL`
 - `MAILER_SOURCE_NAME`
+- `TRUSTED_PROXIES` (optional): comma-separated IPs or CIDRs of the reverse proxies in front of the service, e.g. `127.0.0.1,10.0.0.0/8`. See [Running behind a proxy](#running-behind-a-proxy)
 
 ## Signing key
 Tokens are signed with RS256. Generate a key once per environment and keep it out of git:
@@ -21,6 +22,22 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt-private.pe
 ```
 
 Other services should verify tokens against `/.well-known/jwks.json` (match on `kid`, accept only `RS256`) and never need the private key.
+
+## Running behind a proxy
+Rate limits are per client IP. Behind a reverse proxy every request comes from the proxy's address, so without `TRUSTED_PROXIES` all users share one limit (5 sign-up emails per 10 minutes for everyone).
+
+Set `TRUSTED_PROXIES` to the proxy addresses and have the proxy append the client address to `X-Forwarded-For`. With nginx:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+The header is only read when the request comes from a trusted proxy, and it is read right to left, so clients can't spoof their address by sending their own `X-Forwarded-For`.
+
+## Sessions
+- Every refresh rotates the refresh token. Each refresh token works once.
+- If a refresh token is presented again after it was rotated (more than 10 seconds later), the session is revoked: either the client or an attacker holds a stale copy, so both have to sign in again. Within 10 seconds a replay just gets a 401, so two tabs refreshing at once don't log the user out.
+- `POST /auth/reset-password/email` returns the same response whether or not the email has an account.
 
 ## Endpoints
 - `POST /auth/signIn`

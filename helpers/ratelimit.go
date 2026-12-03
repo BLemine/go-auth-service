@@ -13,10 +13,8 @@ import (
 	"github.com/go-chi/render"
 )
 
-// Rate limits are keyed on the TCP peer address (RemoteAddr). If the service runs
-// behind a reverse proxy, put chi's middleware.RealIP in front of the router, and
-// only if that proxy overwrites X-Forwarded-For / X-Real-IP. Otherwise clients can
-// spoof their key.
+// Per-IP limits use the real client address (see clientIP). Behind a reverse proxy,
+// set TRUSTED_PROXIES, or every client shares the proxy's address and its limit.
 
 const maxKeyedBodySize = 64 << 10
 
@@ -28,7 +26,7 @@ func tooManyRequests(w http.ResponseWriter, r *http.Request) {
 // LimitByIP limits requests per client IP, per route.
 func LimitByIP(requests int, window time.Duration) func(http.Handler) http.Handler {
 	return httprate.Limit(requests, window,
-		httprate.WithKeyFuncs(httprate.KeyByIP, httprate.KeyByEndpoint),
+		httprate.WithKeyFuncs(KeyByClientIP, httprate.KeyByEndpoint),
 		httprate.WithLimitHandler(tooManyRequests),
 	)
 }

@@ -183,10 +183,21 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check signature, expiry and type first: forged or expired tokens cost no
+	// database work.
+	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken, helpers.TokenTypeRefresh); err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code: 1, Message: "Invalid or expired refresh-token",
+		})
+		return
+	}
+
+	presentedHash := utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)
 	filter := bson.D{
 		{"connections", bson.D{
 			{"$elemMatch", bson.D{
-				{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)},
+				{"refreshTokenHash", presentedHash},
 			}},
 		}},
 	}
@@ -194,6 +205,13 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 	var retrievedSession models.AuthSession
 	authSessionRetrievalErr := authSessionCollection.FindOne(ctx, filter).Decode(&retrievedSession)
 	if errors.Is(authSessionRetrievalErr, mongo.ErrNoDocuments) {
+		// A valid signature but no live session: logged out, expired, or already
+		// rotated. In the last case the token is being replayed.
+		if revoked, reuseErr := helpers.RevokeSessionOnRefreshReuse(presentedHash); reuseErr != nil {
+			log.Println("Oops couldn't check for refresh-token reuse::: ", reuseErr)
+		} else if revoked {
+			log.Println("Refresh-token reuse detected, session revoked")
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		render.JSON(w, r, models.BaseResponse{
 			Code: 1, Message: "Unknown or expired refresh-token",
@@ -203,14 +221,6 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		render.JSON(w, r, models.BaseResponse{
 			Code: 1, Message: "Internal server error",
-		})
-		return
-	}
-
-	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken, helpers.TokenTypeRefresh); err != nil {
-		w.WriteHeader(http.StatusUnauthorized)
-		render.JSON(w, r, models.BaseResponse{
-			Code: 1, Message: "Invalid or expired refresh-token",
 		})
 		return
 	}
@@ -253,19 +263,22 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, updateErr := authSessionCollection.UpdateOne(
+	// Rotate atomically: the filter only matches while the presented token is still
+	// current, so of two concurrent refreshes with the same token exactly one wins.
+	updateResult, updateErr := authSessionCollection.UpdateOne(
 		ctx,
 		bson.D{
 			{"userEmail", retrievedSession.UserEmail},
 			{"connections", bson.D{
 				{"$elemMatch", bson.D{
-					{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenRequest.RefreshToken)},
+					{"refreshTokenHash", presentedHash},
 				}},
 			}},
 		},
 		bson.D{{"$set", bson.D{
 			{"connections.$.tokenHash", utils.GetSHA256Hash(tokenStr)},
 			{"connections.$.refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
+			{"connections.$.previousRefreshTokenHash", presentedHash},
 			{"connections.$.expiration", tokenExpirationInMinutes},
 			{"connections.$.creationDate", bson.NewDateTimeFromTime(time.Now())},
 		}}},
@@ -274,6 +287,15 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		render.JSON(w, r, models.BaseResponse{
 			Code: 1, Message: "Internal server error",
+		})
+		return
+	}
+	if updateResult.MatchedCount == 0 {
+		// Another request rotated (or logged out) this session first. The tokens we
+		// just signed were never stored, so they must not be handed out.
+		w.WriteHeader(http.StatusUnauthorized)
+		render.JSON(w, r, models.BaseResponse{
+			Code: 1, Message: "Unknown or expired refresh-token",
 		})
 		return
 	}

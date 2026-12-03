@@ -16,6 +16,7 @@ func EnsureIndexes() {
 			{Keys: bson.D{{"userEmail", 1}}},
 			{Keys: bson.D{{"connections.tokenHash", 1}}},
 			{Keys: bson.D{{"connections.refreshTokenHash", 1}}},
+			{Keys: bson.D{{"connections.previousRefreshTokenHash", 1}}},
 		},
 		"otp": {
 			{Keys: bson.D{{"userEmail", 1}, {"operationType", 1}}},

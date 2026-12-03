@@ -17,10 +17,13 @@ type User struct {
 }
 
 type UserSession struct {
-	TokenHash        string        `json:"-" bson:"tokenHash"`
-	RefreshTokenHash string        `json:"-" bson:"refreshTokenHash"`
-	Expiration       int           `json:"expiration" bson:"expiration"`
-	CreationDate     bson.DateTime `json:"creationDate" bson:"creationDate"`
+	TokenHash        string `json:"-" bson:"tokenHash"`
+	RefreshTokenHash string `json:"-" bson:"refreshTokenHash"`
+	// PreviousRefreshTokenHash is the refresh token this session rotated away from.
+	// Seeing it again means the old token was replayed (see RevokeSessionOnRefreshReuse).
+	PreviousRefreshTokenHash string        `json:"-" bson:"previousRefreshTokenHash,omitempty"`
+	Expiration               int           `json:"expiration" bson:"expiration"`
+	CreationDate             bson.DateTime `json:"creationDate" bson:"creationDate"`
 }
 
 type AuthSession struct {

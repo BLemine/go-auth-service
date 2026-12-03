@@ -374,3 +374,34 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 
 	return nil
 }
+
+// RefreshReuseGracePeriod lets a client that sent the same refresh token twice in
+// quick succession (two tabs, a retried request) get a plain 401 for the loser
+// instead of being logged out.
+const RefreshReuseGracePeriod = 10 * time.Second
+
+// RevokeSessionOnRefreshReuse handles a refresh token that isn't the current one of
+// any session. If it is the token a session rotated away from (more than
+// RefreshReuseGracePeriod ago), someone is replaying it: either the client or an
+// attacker has a stale copy, and we can't tell which, so the whole session is
+// revoked and both have to sign in again. Returns true when a session was revoked.
+func RevokeSessionOnRefreshReuse(refreshTokenHash string) (bool, error) {
+	authSessionCollection := utils.GetDatabaseCollection("auth-session")
+	ctx, cancel := utils.GetDatabaseContext()
+	defer cancel()
+
+	rotatedBefore := bson.NewDateTimeFromTime(time.Now().Add(-RefreshReuseGracePeriod))
+	result, err := authSessionCollection.UpdateOne(ctx,
+		bson.D{{"connections", bson.D{{"$elemMatch", bson.D{
+			{"previousRefreshTokenHash", refreshTokenHash},
+			{"creationDate", bson.D{{"$lt", rotatedBefore}}},
+		}}}}},
+		bson.D{{"$pull", bson.D{
+			{"connections", bson.D{{"previousRefreshTokenHash", refreshTokenHash}}},
+		}}},
+	)
+	if err != nil {
+		return false, err
+	}
+	return result.ModifiedCount > 0, nil
+}

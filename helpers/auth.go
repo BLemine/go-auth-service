@@ -329,7 +329,13 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 	authSessionCtx, authSessionCancel := utils.GetDatabaseContext()
 	defer authSessionCancel()
 
+	sessionId, sessionIdErr := utils.GenerateSecureToken()
+	if sessionIdErr != nil {
+		return sessionIdErr
+	}
+
 	sessionDoc := bson.D{
+		{"sessionId", sessionId},
 		// Only hashes are stored: a database leak must not hand out live tokens.
 		{"tokenHash", utils.GetSHA256Hash(tokenStr)},
 		{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
@@ -380,24 +386,47 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 // instead of being logged out.
 const RefreshReuseGracePeriod = 10 * time.Second
 
+// RecordUsedRefreshToken remembers a refresh token that was just rotated, until it
+// expires, so a later replay can be traced to its session.
+func RecordUsedRefreshToken(used models.UsedRefreshToken) error {
+	collection := utils.GetDatabaseCollection("used-refresh-token")
+	ctx, cancel := utils.GetDatabaseContext()
+	defer cancel()
+	_, err := collection.InsertOne(ctx, used)
+	return err
+}
+
 // RevokeSessionOnRefreshReuse handles a refresh token that isn't the current one of
-// any session. If it is the token a session rotated away from (more than
-// RefreshReuseGracePeriod ago), someone is replaying it: either the client or an
-// attacker has a stale copy, and we can't tell which, so the whole session is
-// revoked and both have to sign in again. Returns true when a session was revoked.
+// any session. If it was already exchanged (more than RefreshReuseGracePeriod ago),
+// someone is replaying it: either the client or an attacker has a stale copy, and
+// we can't tell which, so the session it belongs to is revoked and both have to
+// sign in again. This holds however many times the session rotated since.
+// Returns true when a session was revoked.
 func RevokeSessionOnRefreshReuse(refreshTokenHash string) (bool, error) {
-	authSessionCollection := utils.GetDatabaseCollection("auth-session")
+	usedCollection := utils.GetDatabaseCollection("used-refresh-token")
 	ctx, cancel := utils.GetDatabaseContext()
 	defer cancel()
 
-	rotatedBefore := bson.NewDateTimeFromTime(time.Now().Add(-RefreshReuseGracePeriod))
+	var used models.UsedRefreshToken
+	err := usedCollection.FindOne(ctx, bson.D{{"tokenHash", refreshTokenHash}}).Decode(&used)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if time.Since(used.RotatedAt.Time()) < RefreshReuseGracePeriod {
+		return false, nil
+	}
+
+	authSessionCollection := utils.GetDatabaseCollection("auth-session")
 	result, err := authSessionCollection.UpdateOne(ctx,
-		bson.D{{"connections", bson.D{{"$elemMatch", bson.D{
-			{"previousRefreshTokenHash", refreshTokenHash},
-			{"creationDate", bson.D{{"$lt", rotatedBefore}}},
-		}}}}},
+		bson.D{
+			{"userEmail", used.UserEmail},
+			{"connections.sessionId", used.SessionId},
+		},
 		bson.D{{"$pull", bson.D{
-			{"connections", bson.D{{"previousRefreshTokenHash", refreshTokenHash}}},
+			{"connections", bson.D{{"sessionId", used.SessionId}}},
 		}}},
 	)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // EnsureIndexes creates the indexes used by per-request lookups. Failures are
@@ -16,7 +17,12 @@ func EnsureIndexes() {
 			{Keys: bson.D{{"userEmail", 1}}},
 			{Keys: bson.D{{"connections.tokenHash", 1}}},
 			{Keys: bson.D{{"connections.refreshTokenHash", 1}}},
-			{Keys: bson.D{{"connections.previousRefreshTokenHash", 1}}},
+			{Keys: bson.D{{"connections.sessionId", 1}}},
+		},
+		"used-refresh-token": {
+			{Keys: bson.D{{"tokenHash", 1}}, Options: options.Index().SetUnique(true)},
+			// Expired refresh tokens fail JWT validation anyway, so their records can go.
+			{Keys: bson.D{{"expiresAt", 1}}, Options: options.Index().SetExpireAfterSeconds(0)},
 		},
 		"otp": {
 			{Keys: bson.D{{"userEmail", 1}, {"operationType", 1}}},

@@ -185,7 +185,8 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 
 	// Check signature, expiry and type first: forged or expired tokens cost no
 	// database work.
-	if _, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken, helpers.TokenTypeRefresh); err != nil {
+	refreshClaims, err := helpers.ValidateJWT(refreshTokenRequest.RefreshToken, helpers.TokenTypeRefresh)
+	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		render.JSON(w, r, models.BaseResponse{
 			Code: 1, Message: "Invalid or expired refresh-token",
@@ -223,6 +224,24 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 			Code: 1, Message: "Internal server error",
 		})
 		return
+	}
+
+	// Sessions created before sessionId existed get one on their first rotation.
+	sessionId := ""
+	for _, connection := range retrievedSession.Connections {
+		if connection.RefreshTokenHash == presentedHash {
+			sessionId = connection.SessionId
+			break
+		}
+	}
+	if sessionId == "" {
+		if sessionId, err = utils.GenerateSecureToken(); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			render.JSON(w, r, models.BaseResponse{
+				Code: 1, Message: "Internal server error",
+			})
+			return
+		}
 	}
 
 	// retrieve the user
@@ -278,7 +297,7 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 		bson.D{{"$set", bson.D{
 			{"connections.$.tokenHash", utils.GetSHA256Hash(tokenStr)},
 			{"connections.$.refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
-			{"connections.$.previousRefreshTokenHash", presentedHash},
+			{"connections.$.sessionId", sessionId},
 			{"connections.$.expiration", tokenExpirationInMinutes},
 			{"connections.$.creationDate", bson.NewDateTimeFromTime(time.Now())},
 		}}},
@@ -298,6 +317,23 @@ func refreshToken(w http.ResponseWriter, r *http.Request) {
 			Code: 1, Message: "Unknown or expired refresh-token",
 		})
 		return
+	}
+
+	// Remember the token we just consumed, so replaying it later is detected.
+	expiresAt := time.Now().Add(time.Duration(refreshTokenExpirationInHours) * time.Hour)
+	if exp, ok := refreshClaims["exp"].(float64); ok {
+		expiresAt = time.Unix(int64(exp), 0)
+	}
+	if recordErr := helpers.RecordUsedRefreshToken(models.UsedRefreshToken{
+		TokenHash: presentedHash,
+		SessionId: sessionId,
+		UserEmail: retrievedSession.UserEmail,
+		RotatedAt: bson.NewDateTimeFromTime(time.Now()),
+		ExpiresAt: bson.NewDateTimeFromTime(expiresAt),
+	}); recordErr != nil {
+		// Not fatal: rotation already happened, only reuse detection for this one
+		// token is lost.
+		log.Println("Oops couldn't record the used refresh-token::: ", recordErr)
 	}
 
 	// build response

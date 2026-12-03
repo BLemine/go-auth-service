@@ -36,7 +36,8 @@ The header is only read when the request comes from a trusted proxy, and it is r
 
 ## Sessions
 - Every refresh rotates the refresh token. Each refresh token works once.
-- If a refresh token is presented again after it was rotated (more than 10 seconds later), the session is revoked: either the client or an attacker holds a stale copy, so both have to sign in again. Within 10 seconds a replay just gets a 401, so two tabs refreshing at once don't log the user out.
+- Every used refresh token is recorded (collection `used-refresh-token`, removed by a TTL index when the token expires). If any of them is presented again more than 10 seconds after it was used, the session it belongs to is revoked, however many rotations happened since: either the client or an attacker holds a stale copy, so both have to sign in again. The user's other sessions are not affected.
+- Within 10 seconds a replay just gets a 401, so two tabs refreshing at once don't log the user out.
 - `POST /auth/reset-password/email` returns the same response whether or not the email has an account.
 
 ## Endpoints

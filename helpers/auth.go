@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"errors"
+	"fmt"
 	"go-auth-service/config"
 	"go-auth-service/models"
 	"go-auth-service/utils"
@@ -32,25 +33,23 @@ func (e AuthError) Error() string {
 	return e.Message
 }
 
-func sendOtpMail(w http.ResponseWriter, email string, otpCode string, validityInMinutes int) {
+// sendOtpMail emails the code. It never writes to the HTTP response: the caller
+// decides what the client sees, so failure details stay in the server logs.
+func sendOtpMail(email string, otpCode string, validityInMinutes int) error {
 	htmlContent, err := utils.RenderTemplate("email-verification.html", map[string]any{
 		"verificationCode":  otpCode,
 		"validityInMinutes": validityInMinutes,
 	})
 	if err != nil {
-		log.Println("template render error:", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	// loading mailing common config
-	commonMailingConfig, mailingConfigErr := config.GetMailingCommonConfig()
-	if mailingConfigErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		log.Println("Couldn't load 'mailing-common' config with error:", mailingConfigErr)
-		return
+		return fmt.Errorf("render otp template: %w", err)
 	}
 
-	sendingMailErr := utils.SendMail(
+	commonMailingConfig, err := config.GetMailingCommonConfig()
+	if err != nil {
+		return fmt.Errorf("load mailing-common config: %w", err)
+	}
+
+	err = utils.SendMail(
 		models.SendMailRequest{
 			Source: models.MailSource{
 				Name:  commonMailingConfig.SourceName,
@@ -65,12 +64,10 @@ func sendOtpMail(w http.ResponseWriter, email string, otpCode string, validityIn
 			Body:    htmlContent,
 		},
 	)
-	if sendingMailErr != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		utils.WriteResponse(w, "Internal server error")
-		log.Println("Oops couldn't send the mail", sendingMailErr)
-		return
+	if err != nil {
+		return fmt.Errorf("send otp mail: %w", err)
 	}
+	return nil
 }
 
 func SendAccountCreationMail(user models.User) error {
@@ -191,7 +188,25 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 		}
 	}
 
-	sendOtpMail(w, userEmail, otpCode, 5)
+	if mailErr := sendOtpMail(userEmail, otpCode, int(OtpValidity/time.Minute)); mailErr != nil {
+		log.Println("Oops couldn't send the otp mail::: ", mailErr)
+
+		// The user never received this code: drop it so it can't be guessed and the
+		// resend cooldown doesn't block an immediate retry.
+		_, cleanupErr := otpCollection.DeleteOne(otpCtx, bson.D{
+			{"userEmail", userEmail},
+			{"operationType", operationType},
+			{"code", otpCode},
+		})
+		if cleanupErr != nil {
+			log.Println("Oops couldn't remove the unsent otp::: ", cleanupErr)
+		}
+
+		w.WriteHeader(http.StatusInternalServerError)
+		utils.WriteResponse(w, "Internal server error")
+		return
+	}
+
 	render.JSON(w, r, "Check your email for the verification code")
 
 }

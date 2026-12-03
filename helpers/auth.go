@@ -209,11 +209,23 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 	if signerErr != nil {
 		return "", "", 0, 0, signerErr
 	}
+
+	// A unique jti makes every token distinct. Without it, RS256 is deterministic and
+	// two tokens issued for the same user in the same second would be identical,
+	// which defeats refresh-token rotation.
+	accessJti, accessJtiErr := utils.GenerateSecureToken()
+	refreshJti, refreshJtiErr := utils.GenerateSecureToken()
+	if accessJtiErr != nil || refreshJtiErr != nil {
+		return "", "", 0, 0, AuthError{Code: 001, Message: "Oops couldn't generate the token id"}
+	}
+	issuedAt := time.Now().Unix()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256,
 		jwt.MapClaims{
 			"iss":      baseUrl,
 			"sub":      user.Id.Hex(),
 			"type":     TokenTypeAccess,
+			"jti":      accessJti,
+			"iat":      issuedAt,
 			"username": user.Username,
 			"userId":   user.Id,
 			"roles":    user.Roles,
@@ -226,6 +238,8 @@ func GetAccessToken(user models.User) (string, string, int, int, error) {
 			"iss":   baseUrl,
 			"sub":   user.Id.Hex(),
 			"type":  TokenTypeRefresh,
+			"jti":   refreshJti,
+			"iat":   issuedAt,
 			"email": user.Email,
 			"exp":   time.Now().Add(time.Duration(jwtConfig.RefreshTokenExpirationInHours) * time.Hour).Unix(), // Token expires in 24 hours
 		})

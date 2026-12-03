@@ -116,3 +116,15 @@ func containsKey(raw []byte, field string) bool {
 	}
 	return false
 }
+
+func TestTokensIssuedTogetherAreDistinct(t *testing.T) {
+	user := models.User{Id: bson.NewObjectID(), Username: "ada", Email: "ada@example.com"}
+	a1, r1, _, _, err1 := GetAccessToken(user)
+	a2, r2, _, _, err2 := GetAccessToken(user)
+	if err1 != nil || err2 != nil {
+		t.Fatal(err1, err2)
+	}
+	if a1 == a2 || r1 == r2 {
+		t.Fatal("tokens issued in the same second are identical; refresh rotation is broken")
+	}
+}

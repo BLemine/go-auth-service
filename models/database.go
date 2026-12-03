@@ -17,10 +17,24 @@ type User struct {
 }
 
 type UserSession struct {
-	TokenHash        string        `json:"-" bson:"tokenHash"`
-	RefreshTokenHash string        `json:"-" bson:"refreshTokenHash"`
-	Expiration       int           `json:"expiration" bson:"expiration"`
-	CreationDate     bson.DateTime `json:"creationDate" bson:"creationDate"`
+	TokenHash        string `json:"-" bson:"tokenHash"`
+	RefreshTokenHash string `json:"-" bson:"refreshTokenHash"`
+	// SessionId identifies the session across refresh-token rotations, so a replayed
+	// old refresh token can be traced back to it (see UsedRefreshToken).
+	SessionId    string        `json:"-" bson:"sessionId,omitempty"`
+	Expiration   int           `json:"expiration" bson:"expiration"`
+	CreationDate bson.DateTime `json:"creationDate" bson:"creationDate"`
+}
+
+// UsedRefreshToken records a refresh token that was exchanged for a new one. Every
+// used token is kept until it would have expired anyway (TTL index on ExpiresAt),
+// so presenting any of them again, however many rotations later, is detected.
+type UsedRefreshToken struct {
+	TokenHash string        `bson:"tokenHash"`
+	SessionId string        `bson:"sessionId"`
+	UserEmail string        `bson:"userEmail"`
+	RotatedAt bson.DateTime `bson:"rotatedAt"`
+	ExpiresAt bson.DateTime `bson:"expiresAt"`
 }
 
 type AuthSession struct {

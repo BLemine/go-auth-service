@@ -119,7 +119,15 @@ func SendAccountCreationMail(user models.User) error {
 	return nil
 }
 
-func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string, operationType string) {
+// OtpSentMessage is the response to a successful code request. The password reset
+// flow also returns it for unknown emails and during the resend cooldown, so the
+// response doesn't reveal whether an account exists.
+const OtpSentMessage = "Check your email for the verification code"
+
+// HandleOtpCreation creates (or replaces) the OTP for (userEmail, operationType) and
+// emails it. With concealCooldown, a request inside the resend cooldown gets the
+// normal success response instead of a 429, and no new code is sent.
+func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string, operationType string, concealCooldown bool) {
 	// Email OTP handling
 	otpCollection := utils.GetDatabaseCollection("otp")
 	otpCtx, otpCancel := utils.GetDatabaseContext()
@@ -149,6 +157,10 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 	if existingOtp.Id != bson.NilObjectID {
 		sinceLastCode := time.Since(existingOtp.CreationDate.Time())
 		if sinceLastCode < OtpResendCooldown {
+			if concealCooldown {
+				render.JSON(w, r, OtpSentMessage)
+				return
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			wait := int((OtpResendCooldown - sinceLastCode).Seconds()) + 1
 			render.JSON(w, r, "Please wait "+strconv.Itoa(wait)+" seconds before requesting a new code")
@@ -207,7 +219,7 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 		return
 	}
 
-	render.JSON(w, r, "Check your email for the verification code")
+	render.JSON(w, r, OtpSentMessage)
 
 }
 
@@ -317,7 +329,13 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 	authSessionCtx, authSessionCancel := utils.GetDatabaseContext()
 	defer authSessionCancel()
 
+	sessionId, sessionIdErr := utils.GenerateSecureToken()
+	if sessionIdErr != nil {
+		return sessionIdErr
+	}
+
 	sessionDoc := bson.D{
+		{"sessionId", sessionId},
 		// Only hashes are stored: a database leak must not hand out live tokens.
 		{"tokenHash", utils.GetSHA256Hash(tokenStr)},
 		{"refreshTokenHash", utils.GetSHA256Hash(refreshTokenStr)},
@@ -361,4 +379,58 @@ func PersistAuthSession(tokenStr string, refreshTokenStr string, tokenExpiration
 	}
 
 	return nil
+}
+
+// RefreshReuseGracePeriod lets a client that sent the same refresh token twice in
+// quick succession (two tabs, a retried request) get a plain 401 for the loser
+// instead of being logged out.
+const RefreshReuseGracePeriod = 10 * time.Second
+
+// RecordUsedRefreshToken remembers a refresh token that was just rotated, until it
+// expires, so a later replay can be traced to its session.
+func RecordUsedRefreshToken(used models.UsedRefreshToken) error {
+	collection := utils.GetDatabaseCollection("used-refresh-token")
+	ctx, cancel := utils.GetDatabaseContext()
+	defer cancel()
+	_, err := collection.InsertOne(ctx, used)
+	return err
+}
+
+// RevokeSessionOnRefreshReuse handles a refresh token that isn't the current one of
+// any session. If it was already exchanged (more than RefreshReuseGracePeriod ago),
+// someone is replaying it: either the client or an attacker has a stale copy, and
+// we can't tell which, so the session it belongs to is revoked and both have to
+// sign in again. This holds however many times the session rotated since.
+// Returns true when a session was revoked.
+func RevokeSessionOnRefreshReuse(refreshTokenHash string) (bool, error) {
+	usedCollection := utils.GetDatabaseCollection("used-refresh-token")
+	ctx, cancel := utils.GetDatabaseContext()
+	defer cancel()
+
+	var used models.UsedRefreshToken
+	err := usedCollection.FindOne(ctx, bson.D{{"tokenHash", refreshTokenHash}}).Decode(&used)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if time.Since(used.RotatedAt.Time()) < RefreshReuseGracePeriod {
+		return false, nil
+	}
+
+	authSessionCollection := utils.GetDatabaseCollection("auth-session")
+	result, err := authSessionCollection.UpdateOne(ctx,
+		bson.D{
+			{"userEmail", used.UserEmail},
+			{"connections.sessionId", used.SessionId},
+		},
+		bson.D{{"$pull", bson.D{
+			{"connections", bson.D{{"sessionId", used.SessionId}}},
+		}}},
+	)
+	if err != nil {
+		return false, err
+	}
+	return result.ModifiedCount > 0, nil
 }

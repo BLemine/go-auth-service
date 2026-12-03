@@ -67,7 +67,8 @@ On top of these:
 - Hashes from older versions (unsalted SHA-256) still work and are replaced with bcrypt the next time the user signs in.
 
 ## Sign-in errors
-- An unknown username and a wrong password both return `401 {"code": 1, "message": "Invalid credentials"}`, with the same timing, so usernames can't be enumerated.
+- An unknown username and a wrong password both return `401 {"code": 1, "message": "Invalid credentials"}`.
+- Every attempt costs exactly one bcrypt comparison, whether the account doesn't exist, has a bcrypt hash, still has a legacy SHA-256 hash, or is a signup that was never finished. Response times don't reveal which accounts exist or what kind of hash they have.
 - `401 Account is not active` is only returned after a correct password.
 
 ## Sessions

@@ -119,7 +119,15 @@ func SendAccountCreationMail(user models.User) error {
 	return nil
 }
 
-func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string, operationType string) {
+// OtpSentMessage is the response to a successful code request. The password reset
+// flow also returns it for unknown emails and during the resend cooldown, so the
+// response doesn't reveal whether an account exists.
+const OtpSentMessage = "Check your email for the verification code"
+
+// HandleOtpCreation creates (or replaces) the OTP for (userEmail, operationType) and
+// emails it. With concealCooldown, a request inside the resend cooldown gets the
+// normal success response instead of a 429, and no new code is sent.
+func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string, operationType string, concealCooldown bool) {
 	// Email OTP handling
 	otpCollection := utils.GetDatabaseCollection("otp")
 	otpCtx, otpCancel := utils.GetDatabaseContext()
@@ -149,6 +157,10 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 	if existingOtp.Id != bson.NilObjectID {
 		sinceLastCode := time.Since(existingOtp.CreationDate.Time())
 		if sinceLastCode < OtpResendCooldown {
+			if concealCooldown {
+				render.JSON(w, r, OtpSentMessage)
+				return
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			wait := int((OtpResendCooldown - sinceLastCode).Seconds()) + 1
 			render.JSON(w, r, "Please wait "+strconv.Itoa(wait)+" seconds before requesting a new code")
@@ -207,7 +219,7 @@ func HandleOtpCreation(w http.ResponseWriter, r *http.Request, userEmail string,
 		return
 	}
 
-	render.JSON(w, r, "Check your email for the verification code")
+	render.JSON(w, r, OtpSentMessage)
 
 }
 

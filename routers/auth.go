@@ -465,7 +465,7 @@ func sendSignUpEmailOtp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Email OTP handling
-	helpers.HandleOtpCreation(w, r, emailValidationRequest.Email, "SIGN_UP")
+	helpers.HandleOtpCreation(w, r, emailValidationRequest.Email, "SIGN_UP", false)
 
 }
 
@@ -688,8 +688,9 @@ func sendPasswordResetOtp(w http.ResponseWriter, r *http.Request) {
 		{"status", bson.M{"$ne": "ARCHIVED"}},
 	}).Decode(&user)
 	if errors.Is(userErr, mongo.ErrNoDocuments) {
-		w.WriteHeader(http.StatusBadRequest)
-		utils.WriteResponse(w, "User with this email doesn't exist")
+		// Same answer as for a real account, so this endpoint can't be used to find
+		// out which emails are registered.
+		render.JSON(w, r, helpers.OtpSentMessage)
 		return
 	}
 	if userErr != nil {
@@ -698,7 +699,7 @@ func sendPasswordResetOtp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	helpers.HandleOtpCreation(w, r, resetRequest.Email, "FORGOT_PASSWORD")
+	helpers.HandleOtpCreation(w, r, resetRequest.Email, "FORGOT_PASSWORD", true)
 }
 
 /*

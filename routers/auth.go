@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -571,6 +572,11 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		utils.WriteResponse(w, "Password and confirmation do not match")
 		return
 	}
+	if len(signUpPersonalDetailsRequest.Password) > utils.MaxPasswordBytes {
+		w.WriteHeader(http.StatusBadRequest)
+		utils.WriteResponse(w, "Password must be at most "+strconv.Itoa(utils.MaxPasswordBytes)+" bytes")
+		return
+	}
 
 	usersCollection := utils.GetDatabaseCollection("users")
 	ctx, cancel := utils.GetDatabaseContext()
@@ -601,17 +607,18 @@ func addSignUpPersonalDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if tokenErr := helpers.ConsumeVerificationToken(signUpPersonalDetailsRequest.Email, "SIGN_UP", signUpPersonalDetailsRequest.VerificationToken); tokenErr != nil {
-		w.WriteHeader(tokenErr.Code)
-		utils.WriteResponse(w, tokenErr.Message)
-		return
-	}
-
+	// Hash before consuming the single-use token, so a failure here never burns it.
 	hashedPassword, hashErr := utils.HashPassword(signUpPersonalDetailsRequest.Password)
 	if hashErr != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't hash the password::: ", hashErr)
+		return
+	}
+
+	if tokenErr := helpers.ConsumeVerificationToken(signUpPersonalDetailsRequest.Email, "SIGN_UP", signUpPersonalDetailsRequest.VerificationToken); tokenErr != nil {
+		w.WriteHeader(tokenErr.Code)
+		utils.WriteResponse(w, tokenErr.Message)
 		return
 	}
 
@@ -779,18 +786,24 @@ func resetPassword(w http.ResponseWriter, r *http.Request) {
 		utils.WriteResponse(w, "Password and confirmation do not match")
 		return
 	}
-
-	if tokenErr := helpers.ConsumeVerificationToken(resetPasswordRequest.Email, "FORGOT_PASSWORD", resetPasswordRequest.VerificationToken); tokenErr != nil {
-		w.WriteHeader(tokenErr.Code)
-		utils.WriteResponse(w, tokenErr.Message)
+	if len(resetPasswordRequest.Password) > utils.MaxPasswordBytes {
+		w.WriteHeader(http.StatusBadRequest)
+		utils.WriteResponse(w, "Password must be at most "+strconv.Itoa(utils.MaxPasswordBytes)+" bytes")
 		return
 	}
 
+	// Hash before consuming the single-use token, so a failure here never burns it.
 	hashedPassword, hashErr := utils.HashPassword(resetPasswordRequest.Password)
 	if hashErr != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		utils.WriteResponse(w, "Internal server error")
 		log.Println("Oops couldn't hash the password::: ", hashErr)
+		return
+	}
+
+	if tokenErr := helpers.ConsumeVerificationToken(resetPasswordRequest.Email, "FORGOT_PASSWORD", resetPasswordRequest.VerificationToken); tokenErr != nil {
+		w.WriteHeader(tokenErr.Code)
+		utils.WriteResponse(w, tokenErr.Message)
 		return
 	}
 

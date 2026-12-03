@@ -28,6 +28,9 @@ func StartApp(address string, router *chi.Mux) error {
 	return http.ListenAndServe(address, router)
 }
 
+// MaxPasswordBytes is bcrypt's input limit; HashPassword rejects longer passwords.
+const MaxPasswordBytes = 72
+
 func HashPassword(password string) (string, error) {
 	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
